@@ -1034,9 +1034,6 @@ bool drawMenu(Settings& settings, int bodyCount) {
     const ImVec2 viewport = ImGui::GetIO().DisplaySize;
     const ImVec2 size=ui::WindowSize(viewport,g_dp,settings.overlayScale);
     ui::Runtime state;
-    for (int i=0;i<7;++i) {
-        state.panelImages[i] = static_cast<uint32_t>(g_originState.panelImages[i]);
-    }
     const auto stats=aimbuddy::pipeline().stats();
     const auto touch=aimbuddy::aimLoop().stats();
     state.running=aimbuddy::pipeline().isRunning();
