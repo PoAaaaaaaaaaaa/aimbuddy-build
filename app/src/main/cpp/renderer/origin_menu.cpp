@@ -299,6 +299,19 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     palette(s.overlayDark,u);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha,s.overlayOpacity);
     ImGui::PushFont(nullptr,std::clamp(13.6f*u,12.0f,38.0f));
+    // Every style change is pushed before Begin() and popped after End(): ImGui compares the stack depth
+    // at Begin() and End() and aborts the process when it differs.
+    const float glass = std::clamp(s.panelGlass, 0.25f, 0.90f);
+    ImVec4 glassTint = rgb(s.overlayDark?0x0D1522:0xB8DAF4,glass*0.38f);
+    ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(glassTint.x,glassTint.y,glassTint.z,.26f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(glassTint.x,glassTint.y,glassTint.z,.44f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(.76f,.91f,1.0f,.52f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(glassTint.x,glassTint.y,glassTint.z,.24f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,ImVec4(glassTint.x,glassTint.y,glassTint.z,.38f));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg,ImVec4(glassTint.x,glassTint.y,glassTint.z,.72f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,8*u);
+    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding,8*u);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,18*u);
     ImVec2 pos=WindowPosition(s,viewport,size,fallback);
     ImGui::SetNextWindowPos(pos,ImGuiCond_Always);ImGui::SetNextWindowSize(size,ImGuiCond_Always);
     ImGui::Begin("##OriginWindow",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoScrollWithMouse|ImGuiWindowFlags_NoScrollbar);
@@ -324,17 +337,6 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
                               IM_COL32(255,255,255,255), 22*u);
     }
     // Liquid-glass stack: tinted frosted pane, subtle vertical light gradient, fine inner rim and a soft upper gleam.
-    const float glass = std::clamp(s.panelGlass, 0.25f, 0.90f);
-    ImVec4 glassTint = rgb(s.overlayDark?0x0D1522:0xB8DAF4,glass*0.38f);
-    ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(glassTint.x,glassTint.y,glassTint.z,.26f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(glassTint.x,glassTint.y,glassTint.z,.44f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(.76f,.91f,1.0f,.52f));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(glassTint.x,glassTint.y,glassTint.z,.24f));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,ImVec4(glassTint.x,glassTint.y,glassTint.z,.38f));
-    ImGui::PushStyleColor(ImGuiCol_PopupBg,ImVec4(glassTint.x,glassTint.y,glassTint.z,.72f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,8*u);
-    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding,8*u);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,18*u);
     const ImVec4 bodyTint = rgb(s.overlayDark?0x152337:0xA8D0EF,glass*.24f);
     draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),
                         ImGui::GetColorU32(bodyTint),22*u);
@@ -393,7 +395,7 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     ImGui::SetCursorScreenPos(ImVec2(pos.x+side+14*u,pos.y+size.y-footer+5*u));
     const bool notice=ImGui::GetTime()<state.noticeUntil;
     ImGui::TextDisabled("%s",notice?state.notice.c_str():L(s.language,"点击外部收起","Tap outside to close"));
-    ImGui::End();ImGui::PopFont();ImGui::PopStyleVar(4);ImGui::PopStyleColor(6);
-    ImGui::PopStyleVar();ImGui::GetStyle()=saved;return result;
+    ImGui::End();ImGui::PopFont();ImGui::PopStyleColor(6);ImGui::PopStyleVar(4);
+    ImGui::GetStyle()=saved;return result;
 }
 } // namespace aimbuddy::origin
