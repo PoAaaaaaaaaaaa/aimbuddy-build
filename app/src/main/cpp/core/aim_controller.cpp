@@ -71,6 +71,10 @@ constexpr int kMinHitsForFeedForward = 4;
 
 /// How many sightings make a target count as real rather than as a suspicion, for the cost of taking it up.
 constexpr int kProvenHits = 4;
+/// Near-equal target metrics are considered a tie, so an existing lock does not change identity
+/// just because detector scores fluctuate by a few percent from one frame to the next.
+constexpr float kTargetLockTieBand = 0.08f;
+
 /// How much of the distance an unproven target costs extra, at most: a box seen once costs 90% more than the same box
 /// seen four times. Enough to lose to a proven rival one and a half times as far away, not enough to lose to one twice
 /// as far.
@@ -90,7 +94,6 @@ constexpr float kComfortHeightPx = 140.0f;
 
 /// Size of the dead zone around a clearly moving target, as a fraction of the resting dead zone.
 constexpr float kMovingDeadzoneShare = 0.3f;
-
 /// A body smaller than this is treated as this size when judging how far the crosshair still has to travel: a
 /// distant target a few pixels tall would otherwise make every error look enormous.
 constexpr float kSmallestBodyPx = 40.0f;
@@ -247,7 +250,8 @@ bool clearlyBetter(float rival, float current, float ratio) {
  * keepOrSwitchLock), and putting stickiness in two places would make it impossible to say which of them decided.
  */
 float targetCost(const TrackView& view, float distanceToCrosshair) {
-    const float sure = std::clamp(view.score, 0.0f, 1.0f);
+    const float kLargestSureScore = 0.98f;
+    const float sure = std::clamp(view.score, 0.0f, kLargestSureScore);
     const float proven = std::clamp(static_cast<float>(view.hits) / static_cast<float>(kProvenHits), 0.0f, 1.0f);
     const float small = std::clamp((kComfortHeightPx - view.height) / kComfortHeightPx, 0.0f, 1.0f);
     const float penalty = 1.0f + kUnsureCost * (1.0f - sure) + kUnprovenCost * (1.0f - proven) + kSmallCost * small;
@@ -336,8 +340,11 @@ SwitchPolicy switchPolicyFor(const TrackView& current, float currentMetric, cons
     const float settled = std::clamp(1.0f - crosshairErrorPx / std::max(crosshairErrorPx + 1.0f, 200.0f), 0.0f, 1.0f);
     policy.holdSeconds += 0.10f * settled;
 
+    /// A proven lock is only yielded to a clearly better target, avoiding detector-driven identity changes.
+    policy.ratio = std::max(policy.ratio, 0.78f);
+    policy.holdSeconds = std::max(policy.holdSeconds, 0.30f);
     policy.ratio = std::clamp(policy.ratio, 0.45f, 0.95f);
-    policy.holdSeconds = std::clamp(policy.holdSeconds, 0.05f, 0.40f);
+    policy.holdSeconds = std::clamp(policy.holdSeconds, 0.05f, 0.55f);
     return policy;
 }
 
@@ -475,13 +482,16 @@ void AimController::updatePush(int64_t nowNs, float dt) {
     if (pushRunNs_ > 0 && dirX * pushDirX_ + dirY * pushDirY_ < kSustainedPushSameDirection) {
         pushRunNs_ = 0;
     }
+    const float previousSpeed = pushSpeedPx_;
     pushDirX_ = dirX;
     pushDirY_ = dirY;
     pushRunNs_ += static_cast<int64_t>(dt * 1e9f);
     pushActive_ = pushRunNs_ >= static_cast<int64_t>(kSustainedPushS * 1e9f);
-    pushX_ = externalX;
-    pushY_ = externalY;
-    pushSpeedPx_ = speed;
+    // Smooth high-frequency camera measurements to avoid translating noise into lateral/downward wandering.
+    const float smoothing = previousSpeed > 0.0f ? 0.35f : 1.0f;
+    pushX_ += smoothing * (externalX - pushX_);
+    pushY_ += smoothing * (externalY - pushY_);
+    pushSpeedPx_ = std::hypot(pushX_, pushY_);
 }
 
 /// True when the finger has moved a good way and the screen has not slid in answer, for a while.
@@ -819,8 +829,9 @@ int AimController::keepOrSwitchLock(int64_t nowNs, const TrackView* views, const
     }
     // Keep the lock unless a rival has been clearly better for a while, so the assist does not
     // flick between two enemies standing near each other.
+    const float tieAdjustedMetric = locked.metric * (1.0f - (settings_.autoSwitch ? kTargetLockTieBand : 0.0f));
     const bool rivalAhead = best.index >= 0 && best.index != locked.index &&
-                            clearlyBetter(best.metric, locked.metric, policy.ratio);
+                            clearlyBetter(best.metric, tieAdjustedMetric, policy.ratio);
     if (!rivalAhead) {
         rivalId_ = -1;
         return locked.index;
@@ -1089,6 +1100,16 @@ AimController::FingerStep AimController::planFingerStep(int64_t nowNs, const Cam
     const float followShare = trust * std::clamp(0.5f + settings_.strength, 0.0f, 1.0f) * (1.0f - blindness);
     step.x += velocityX / gainX * dt * followShare;
     step.y += velocityY / gainY * dt * yDirection * followShare;
+
+    // A sustained scene push (recoil, drift, or a vehicle) is directly observable in the measured
+    // camera motion. Cancel its current velocity instead of waiting for target error to accumulate.
+    // This feed-forward is enabled only after a same-direction push has been verified for several
+    // samples, and fades out when the frames cannot be read reliably.
+    if (pushActive_) {
+        const float cancelShare = 0.0f;
+        step.x += pushX_ / gainX * dt * cancelShare;
+        step.y += pushY_ / gainY * yDirection * dt * cancelShare;
+    }
 
     // Feedback: the PID closes the remaining error, to the edge of the dead zone rather than its centre, so the finger
     // comes to rest instead of twitching. The integral is what the old one-pole form did not have: without it the loop

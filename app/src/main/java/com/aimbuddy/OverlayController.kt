@@ -385,7 +385,7 @@ class OverlayController(
         val density = context.resources.displayMetrics.density
         val bounds = windowManager.maximumWindowMetrics.bounds
         val bubbleHeightPx = (BUBBLE_HEIGHT_DP * density).toInt().coerceAtLeast(1)
-        val aspect = bubbleAspect()
+        val aspect = 1.0f
         val bubbleWidthPx = (bubbleHeightPx * aspect).toInt().coerceAtLeast(1)
         // The button is round in its proportions here, and it is a thumb's target: neither side is allowed to be smaller
         // than a thumb.
@@ -394,8 +394,8 @@ class OverlayController(
         val windowHeightPx = maxOf(bubbleHeightPx, minimumSidePx)
 
         val view = ImageView(context).apply {
-            setImageResource(R.drawable.overlay_bubble)
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageResource(R.drawable.overlay_background)
+            scaleType = ImageView.ScaleType.CENTER_CROP
             isSoundEffectsEnabled = false
             contentDescription = context.getString(R.string.overlay_button_description)
             // Invisible, not gone, in streamer mode: it still takes touches.

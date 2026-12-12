@@ -157,7 +157,7 @@ private class RenderThread(
 
     // ImGui blends straight alpha. Decode separately so the ImageView keeps its premultiplied bitmap.
     private fun uploadPortrait(texture: IntArray): Float {
-        val bitmap = BitmapFactory.decodeResource(resources, R.drawable.overlay_bubble,
+        val bitmap = BitmapFactory.decodeResource(resources, R.drawable.overlay_background,
             BitmapFactory.Options().apply { inPremultiplied = false; inScaled = false }) ?: return 0f
         val target = GLES30.GL_TEXTURE_2D
         try {

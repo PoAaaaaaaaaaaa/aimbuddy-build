@@ -230,7 +230,7 @@
     <string name="notification_text">Tap to open. Use Stop to end it at any time.</string>
     <string name="notification_menu">Menu</string>
     <string name="notification_stop">Stop</string>
-    <string name="overlay_button_description">AimBuddy menu. Hold to stop.</string>
+    <string name="overlay_button_description">Poa menu. Hold to stop.</string>
 
     <!-- First run -->
     <string name="no_browser">No browser found.</string>

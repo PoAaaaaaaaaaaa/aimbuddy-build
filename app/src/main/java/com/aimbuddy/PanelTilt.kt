@@ -42,10 +42,15 @@ internal class PanelTilt(private val view: View) : SensorEventListener {
     private val manager = view.context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val matrix = FloatArray(9)
     private var sensor: Sensor? = null
+    /** Throttle noisy gravity samples without leaving visible low-rate staircase steps. */
+    private var filtered = PanelAngles()
+    private var seeded = false
     @Volatile var angles = PanelAngles()
         private set
 
     fun start() {
+        filtered = PanelAngles()
+        seeded = false
         val sm = manager ?: return
         for (type in intArrayOf(Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER)) {
             val candidate = sm.getDefaultSensor(type) ?: continue
@@ -60,19 +65,28 @@ internal class PanelTilt(private val view: View) : SensorEventListener {
         if (sensor != null) manager?.unregisterListener(this)
         sensor = null
         angles = PanelAngles()
+        filtered = PanelAngles()
+        seeded = false
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor != sensor) return
         val rotation = view.display?.rotation ?: return
         val v = event.values
+        // Game rotation vectors yield a device-to-world matrix; its third row is the device
+        // up vector expressed in world coordinates (Android matrix is column-major).
         val next = if (event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(matrix, v)
             PanelAngles.fromUp(matrix[6], matrix[7], matrix[8], rotation)
         } else PanelAngles.fromUp(v[0], v[1], v[2], rotation)
-        val last = angles
-        if (abs(next.roll - last.roll) > 0.4f || abs(next.pitch - last.pitch) > 0.6f ||
-            next.roll == 0f && last.roll != 0f || next.pitch == 0f && last.pitch != 0f) angles = next
+        val last = filtered
+        // A small EMA plus a low dead band prevents sensor jitter from making the panel shiver or
+        // step sideways; both axes receive identical filtering and retain their correct sign.
+        filtered = if (!seeded) next.also { seeded = true } else PanelAngles(
+            roll = last.roll + (next.roll - last.roll) * 0.22f,
+            pitch = last.pitch + (next.pitch - last.pitch) * 0.22f,
+        )
+        if (abs(filtered.roll - angles.roll) > 0.15f || abs(filtered.pitch - angles.pitch) > 0.15f) angles = filtered
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

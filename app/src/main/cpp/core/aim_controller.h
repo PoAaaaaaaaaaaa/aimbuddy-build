@@ -374,8 +374,8 @@ private:
     int64_t pushRunNs_ = 0;
     float pushDirX_ = 0.0f;
     float pushDirY_ = 0.0f;
-    bool pushActive_ = false;   ///< True while the push has lasted long enough to be cancelled directly.
-    float pushX_ = 0.0f;        ///< The push's speed along each axis, screen pixels per second...
+    bool pushActive_ = false;
+    float pushX_ = 0.0f;
     float pushY_ = 0.0f;
     float pushSpeedPx_ = 0.0f;  ///< ...and its magnitude.
 

@@ -251,7 +251,7 @@ Result System(State& state,Settings& s,const Runtime& r) {
     if(s.streamerMode)menu::Footnote(L(l,"退出防录屏模式后可恢复默认配置。","Leave streamer mode before resetting settings."));
     if(Button(L(l,"停止服务","Stop service","Остановить"),menu::PillStyle::kDanger))out.action=Action::Stop;
     menu::Footnote(L(l,"本面板仅连接软件已有功能，不提供雷达、物资或游戏内存读取。","Only implemented app features are connected; no radar, loot or game-memory features."));
-    menu::Footnote("UI: 起源UI · @Hackercracking / integration: AimBuddy");menu::EndCard();return out;
+    menu::Footnote("UI adaptation credited to @Hackercracking / integration");menu::EndCard();return out;
 }
 } // namespace
 
@@ -285,7 +285,15 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     Result result;result.bounds=ImVec4(pos.x,pos.y,pos.x+size.x,pos.y+size.y);
     ImDrawList* draw=ImGui::GetWindowDrawList();
     const float side=std::min(92*u,size.x*.23f),header=49*u,footer=43*u;
-    draw->AddRectFilled(pos,ImVec2(pos.x+side,pos.y+size.y),ImGui::GetColorU32(rgb(s.overlayDark?0x2E3048:0xEAE3F5,.85f)),18*u,ImDrawFlags_RoundCornersLeft);
+    if (state.portrait) {
+        draw->AddImageRounded(state.portrait, pos, ImVec2(pos.x+size.x,pos.y+size.y), {0,0}, {1,1},
+                              ImGui::GetColorU32(ImVec4(1,1,1,0.55f)), 18*u);
+        draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),
+                            ImGui::GetColorU32(rgb(s.overlayDark?0x151A24:0xF4F1FA,.42f)),18*u);
+    } else {
+        draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),ImGui::GetColorU32(rgb(s.overlayDark?0x202233:0xF4F1FA,.97f)),18*u);
+    }
+    draw->AddRectFilled(pos,ImVec2(pos.x+side,pos.y+size.y),ImGui::GetColorU32(rgb(s.overlayDark?0x2E3048:0xEAE3F5,.58f)),18*u,ImDrawFlags_RoundCornersLeft);
     draw->AddLine(ImVec2(pos.x+side,pos.y+8*u),ImVec2(pos.x+side,pos.y+size.y-8*u),ImGui::GetColorU32(ImGuiCol_Border));
     draw->AddRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),ImGui::GetColorU32(ImGuiCol_Border),18*u);
     ImGui::SetCursorScreenPos(ImVec2(pos.x+side+12*u,pos.y+6*u));
@@ -298,16 +306,9 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     }
     float titleX = pos.x + side + 14*u;
     const float titleRight = pos.x + size.x - 48*u;
-    if (state.portrait && state.portraitAspect > 0 && titleRight - titleX > 48*u) {
-        const float h = header - 6*u, w = h * state.portraitAspect;
-        draw->AddImage(state.portrait, {titleX, pos.y+3*u}, {titleX+w, pos.y+3*u+h},
-                       {0,0}, {1,1}, ImGui::GetColorU32(ImVec4(1,1,1,1)));
-        titleX += w + 8*u;
-    }
-    const char* title = "AimBuddy / 起源";
-    if (titleX + ImGui::CalcTextSize(title).x > titleRight) title = "AimBuddy";
-    if (titleX + ImGui::CalcTextSize(title).x <= titleRight)
-        draw->AddText({titleX,pos.y+14*u},ImGui::GetColorU32(ImGuiCol_Text),title);
+    const char* title = "Poa";
+    if (titleRight > titleX) draw->AddText(ImGui::GetFont(),ImGui::GetFontSize(),{titleX,pos.y+14*u},
+                                           ImGui::GetColorU32(ImGuiCol_Text),title,nullptr,titleRight-titleX);
     ImGui::SetCursorScreenPos(ImVec2(pos.x+size.x-42*u,pos.y+8*u));
     if(ImGui::Button("X",ImVec2(31*u,30*u)))result.open=false;
     const float pitch=std::min(50*u,(size.y-91*u)/7.0f);
@@ -336,7 +337,7 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     ImGui::Dummy(ImVec2(1,5*u));ImGui::EndChild();ImGui::PopID();
     ImGui::SetCursorScreenPos(ImVec2(pos.x+side+14*u,pos.y+size.y-footer+5*u));
     const bool notice=ImGui::GetTime()<state.noticeUntil;
-    ImGui::TextDisabled("%s",notice?state.notice.c_str():L(s.language,"起源UI · @Hackercracking  |  点击外部收起","Origin UI · @Hackercracking  |  Tap outside to close"));
+    ImGui::TextDisabled("%s",notice?state.notice.c_str():L(s.language,"点击外部收起","Tap outside to close"));
     ImGui::End();ImGui::PopFont();ImGui::PopStyleVar();ImGui::GetStyle()=saved;return result;
 }
 } // namespace aimbuddy::origin
