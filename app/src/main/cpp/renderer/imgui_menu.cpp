@@ -1034,6 +1034,9 @@ bool drawMenu(Settings& settings, int bodyCount) {
     const ImVec2 viewport = ImGui::GetIO().DisplaySize;
     const ImVec2 size=ui::WindowSize(viewport,g_dp,settings.overlayScale);
     ui::Runtime state;
+    for (int i=0;i<7;++i) {
+        state.panelImages[i] = static_cast<uint32_t>(g_originState.panelImages[i]);
+    }
     const auto stats=aimbuddy::pipeline().stats();
     const auto touch=aimbuddy::aimLoop().stats();
     state.running=aimbuddy::pipeline().isRunning();
@@ -1066,7 +1069,8 @@ bool drawMenu(Settings& settings, int bodyCount) {
         state.modelName=g_modelName;
         state.captureRoute=g_captureRoute;
     }
-    const ui::Result result=ui::Draw(g_originState,settings,state,viewport,g_dp,menuPositionFor(size,viewport),g_pendingScrollPx);
+    const float scale=std::clamp(std::max(size.x/650.0f,g_dp*.85f),.7f,3.0f);
+    const ui::Result result=ui::Draw(g_originState,settings,state,viewport,g_dp,menuPositionFor(size,viewport),scale,g_pendingScrollPx);
     g_menuRect[0]=result.bounds.x;g_menuRect[1]=result.bounds.y;
     g_menuRect[2]=result.bounds.z;g_menuRect[3]=result.bounds.w;
     g_menuSize=ImVec2(result.bounds.z-result.bounds.x,result.bounds.w-result.bounds.y);
@@ -1164,10 +1168,15 @@ float limitFrameRate() {
  */
 extern "C" JNIEXPORT void JNICALL
 Java_com_aimbuddy_OverlayNative_attach(JNIEnv* env, jclass /* clazz */, jobject assetManager, jint width, jint height,
-                                       jfloat density, jint portrait, jfloat aspect) {
+                                       jfloat density, jintArray panelImages) {
     resetPanelPose();
-    g_originState.portrait = static_cast<GLuint>(portrait);
-    g_originState.portraitAspect = aspect;
+    jint imageIds[7]{};
+    if (panelImages != nullptr && env->GetArrayLength(panelImages) >= 7) {
+        env->GetIntArrayRegion(panelImages, 0, 7, imageIds);
+    }
+    for (int i = 0; i < 7; ++i) {
+        g_originState.panelImages[i] = static_cast<uint32_t>(imageIds[i]);
+    }
     g_windowWidth = width;
     g_windowHeight = height;
     g_dp = density > 0.0f ? density : 2.0f;
@@ -1434,8 +1443,7 @@ Java_com_aimbuddy_OverlayNative_setIconPosition(JNIEnv* /* env */, jclass /* cla
 extern "C" JNIEXPORT void JNICALL
 Java_com_aimbuddy_OverlayNative_detach(JNIEnv* /* env */, jclass /* clazz */) {
     resetPanelPose();
-    g_originState.portrait = 0;
-    g_originState.portraitAspect = 0;
+    g_originState.panelImages.fill(0);
     g_imguiReady.store(false, std::memory_order_release);
     g_menuVisible.store(false, std::memory_order_relaxed);
     g_zoneEditing.store(false, std::memory_order_relaxed);

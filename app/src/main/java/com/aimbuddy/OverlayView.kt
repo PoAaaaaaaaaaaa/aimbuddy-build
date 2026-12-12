@@ -156,18 +156,33 @@ private class RenderThread(
     }
 
     // ImGui blends straight alpha. Decode separately so the ImageView keeps its premultiplied bitmap.
-    private fun uploadPortrait(texture: IntArray): Float {
-        val bitmap = BitmapFactory.decodeResource(resources, R.drawable.overlay_background,
-            BitmapFactory.Options().apply { inPremultiplied = false; inScaled = false }) ?: return 0f
+    private fun uploadPanelImages(textures: IntArray) {
+        val names = arrayOf(
+            "overlay_background.jpg", "panel_image_1.jpg", "panel_image_2.jpg",
+            "panel_image_3.jpg", "panel_image_4.jpg", "panel_image_5.jpg", "panel_image_6.jpg",
+        )
+        for (i in names.indices) {
+            runCatching { uploadPanelImage(textures, i, names[i]) }
+                .onFailure { Log.w(TAG, "Panel wallpaper ${names[i]} unavailable: ${it.message}") }
+        }
+    }
+
+    private fun uploadPanelImage(textures: IntArray, index: Int, name: String) {
+        if (index < 0 || index >= textures.size) return
+        val bitmap = runCatching {
+            resources.assets.open("panel_gallery/$name").use { stream ->
+                BitmapFactory.decodeStream(stream, null,
+                    BitmapFactory.Options().apply { inPremultiplied = false; inScaled = false })
+            }
+        }.getOrNull() ?: return
         val target = GLES30.GL_TEXTURE_2D
         try {
-            GLES30.glGenTextures(1, texture, 0)
-            GLES30.glBindTexture(target, texture[0])
+            GLES30.glGenTextures(1, textures, index)
+            GLES30.glBindTexture(target, textures[index])
             GLES30.glTexParameteri(target, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
             GLES30.glTexParameteri(target, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
             GLUtils.texImage2D(target, 0, bitmap, 0)
             GLES30.glGenerateMipmap(target)
-            return bitmap.width.toFloat() / bitmap.height
         } finally {
             GLES30.glBindTexture(target, 0)
             bitmap.recycle()
@@ -175,12 +190,13 @@ private class RenderThread(
     }
 
     private fun render() {
-        val portrait = IntArray(1)
+        val panelTextures = IntArray(7)
         var egl: EglSession? = null
         try {
             egl = EglSession(texture)
-            val aspect = runCatching { uploadPortrait(portrait) }.getOrDefault(0f)
-            OverlayNative.attach(resources.assets, width, height, resources.displayMetrics.density, portrait[0], aspect)
+            uploadPanelImages(panelTextures)
+            OverlayNative.attach(resources.assets, width, height, resources.displayMetrics.density,
+                IntArray(panelTextures.size) { panelTextures[it] })
             while (!quitting) {
                 while (true) {
                     (tasks.poll() ?: break).run()
@@ -196,7 +212,7 @@ private class RenderThread(
         } finally {
             // Native objects belong to the OpenGL context, so they are freed before it is.
             runCatching { OverlayNative.detach() }
-            if (portrait[0] != 0) GLES30.glDeleteTextures(1, portrait, 0)
+            if (panelTextures.any { it != 0 }) GLES30.glDeleteTextures(panelTextures.size, panelTextures, 0)
             egl?.release()
             Log.i(TAG, "Renderer ended")
         }

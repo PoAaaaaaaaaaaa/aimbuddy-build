@@ -4,6 +4,8 @@
 #ifndef AIMBUDDY_RENDERER_ORIGIN_MENU_H
 #define AIMBUDDY_RENDERER_ORIGIN_MENU_H
 
+#include <array>
+#include <cstdint>
 #include <string>
 #include "imgui/imgui.h"
 #include "settings/settings.h"
@@ -45,8 +47,7 @@ struct Runtime {
 };
 
 struct State {
-    ImTextureID portrait = 0;
-    float portraitAspect = 0;
+    std::array<uint32_t, 7> panelImages{};
     Page page = Page::Home;
     std::string notice;
     double noticeUntil = 0.0;
@@ -62,7 +63,7 @@ struct Result {
 // The same geometry is used before opening (secure shield) and while drawing.
 ImVec2 WindowSize(const ImVec2& viewport, float density, float scale);
 ImVec2 WindowPosition(const Settings&, const ImVec2& viewport, const ImVec2& size, const ImVec2& fallback);
-Result Draw(State&, Settings&, const Runtime&, const ImVec2& viewport, float density, const ImVec2& fallback, float& pendingScroll);
+Result Draw(State&, Settings&, const Runtime&, const ImVec2& viewport, float density, const ImVec2& fallback, float scale, float& pendingScroll);
 const char* PageTitle(Page page, int language);
 void Notice(State&, const char* text);
 

@@ -40,6 +40,8 @@ struct Settings {
     // --- Floating Origin UI (pure presentation; never changes inference settings) ---
     bool overlayDark = false;
     bool overlayLocked = false;
+    int panelImage = 0;                  ///< Which supplied wallpaper is the floating panel's glass backdrop.
+    float panelGlass = 0.52f;             ///< Opacity of the liquid-glass surface placed over the wallpaper.
     float overlayScale = 1.0f;
     float overlayOpacity = 0.96f;
     float overlayX = -1.0f;  ///< -1 follows the floating button; otherwise normalized travel [0,1].

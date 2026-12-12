@@ -20,7 +20,7 @@ object OverlayNative {
      * fonts and `density` is the screen's pixels per dp, which the menu's sizes follow. GL thread.
      */
     @JvmStatic
-    external fun attach(assets: AssetManager, width: Int, height: Int, density: Float, portrait: Int, aspect: Float)
+    external fun attach(assets: AssetManager, width: Int, height: Int, density: Float, panelImages: IntArray)
 
     /** The surface changed size. GL thread. */
     @JvmStatic

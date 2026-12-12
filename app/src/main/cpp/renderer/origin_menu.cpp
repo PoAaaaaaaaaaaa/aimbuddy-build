@@ -3,6 +3,7 @@
 #include "origin_menu.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include "imgui/imgui_internal.h"
@@ -22,16 +23,16 @@ void palette(bool dark, float density) {
     if (dark) ImGui::StyleColorsDark(&s); else ImGui::StyleColorsLight(&s);
     s.Colors[ImGuiCol_Text] = rgb(dark ? 0xE8EAF4 : 0x293044);
     s.Colors[ImGuiCol_TextDisabled] = rgb(dark ? 0xA5ABC2 : 0x77809A);
-    s.Colors[ImGuiCol_WindowBg] = rgb(dark ? 0x202233 : 0xF4F1FA, .97f);
+    s.Colors[ImGuiCol_WindowBg] = rgb(dark ? 0x0F1826 : 0xEAF5FF, .08f);
     s.Colors[ImGuiCol_ChildBg] = rgb(0, 0);
-    s.Colors[ImGuiCol_PopupBg] = rgb(dark ? 0x282B40 : 0xFAF9FE, .99f);
-    s.Colors[ImGuiCol_Border] = rgb(dark ? 0x8C92B4 : 0xFFFFFF, dark ? .24f : .8f);
-    s.Colors[ImGuiCol_Button] = rgb(dark ? 0x424467 : 0xE7E1F3, .8f);
-    s.Colors[ImGuiCol_ButtonHovered] = rgb(dark ? 0x54557C : 0xDDD4EF);
-    s.Colors[ImGuiCol_ButtonActive] = rgb(0x8974BF, .8f);
-    s.Colors[ImGuiCol_FrameBg] = rgb(dark ? 0x393D58 : 0xFFFFFF, .65f);
-    s.Colors[ImGuiCol_FrameBgHovered] = rgb(dark ? 0x525674 : 0xE3DDED);
-    s.Colors[ImGuiCol_FrameBgActive] = rgb(dark ? 0x646A89 : 0xCFC4E6);
+    s.Colors[ImGuiCol_PopupBg] = rgb(dark ? 0x20283A : 0xEAF5FF, .46f);
+    s.Colors[ImGuiCol_Border] = rgb(dark ? 0xC5E4FF : 0xFFFFFF, dark ? .40f : .62f);
+    s.Colors[ImGuiCol_Button] = rgb(dark ? 0x91BDE6 : 0xFFFFFF, .34f);
+    s.Colors[ImGuiCol_ButtonHovered] = rgb(dark ? 0xADD4F5 : 0xEAF6FF, .52f);
+    s.Colors[ImGuiCol_ButtonActive] = rgb(0x91CAFF, .58f);
+    s.Colors[ImGuiCol_FrameBg] = rgb(dark ? 0xAACBE8 : 0xFFFFFF, .30f);
+    s.Colors[ImGuiCol_FrameBgHovered] = rgb(dark ? 0xC1DFFF : 0xFFFFFF, .44f);
+    s.Colors[ImGuiCol_FrameBgActive] = rgb(dark ? 0xD8EBFF : 0xFFFFFF, .55f);
     s.Colors[ImGuiCol_Header] = rgb(0x9783C5, .35f);
     s.Colors[ImGuiCol_HeaderHovered] = rgb(0x9783C5, .5f);
     s.Colors[ImGuiCol_HeaderActive] = rgb(0x9783C5, .6f);
@@ -84,9 +85,29 @@ bool Button(const char* label, menu::PillStyle kind=menu::PillStyle::kTinted) {
     return menu::PillButton(label,ImVec2(menu::ContentWidth(),ImGui::GetFontSize()*2.35f),kind);
 }
 void RestartHint(int lang) { menu::Footnote(L(lang,"以下选项在下次启动检测时生效；当前运行保持不变。","These choices apply on the next start; the current session stays unchanged.")); }
-Result Home(State& state, Settings& s, const Runtime& r) {
-    Result out;
-    const int l=s.language;
+Result Home(State& state, Settings& s, const Runtime& r, float u) {
+    Result out;int l=s.language;
+    menu::BeginCard();CardTitle(L(l,"面板背景 · 液态玻璃","Panel wallpaper · Liquid glass","Фон панели · Жидкое стекло"));
+    const float width=menu::ContentWidth();
+    const float thumbW=std::max(48.0f,std::min(110.0f,(width-4*u)/3.0f));
+    const ImVec2 thumb(thumbW,68*u);
+    for (int i=0;i<7;++i) {
+        if (state.panelImages[i] != 0) {
+            ImGui::PushID(i);
+            const ImVec2 at=ImGui::GetCursorScreenPos();
+            if (ImGui::ImageButton("##wallpaper",ImTextureRef(state.panelImages[i]),thumb)) {
+                if (s.panelImage != i) { s.panelImage=i;out.changed=true; }
+            }
+            const ImU32 rim=s.panelImage==i?IM_COL32(115,224,255,255):IM_COL32(255,255,255,185);
+            ImGui::GetWindowDrawList()->AddRect(ImVec2(at.x,at.y),ImVec2(at.x+thumb.x,at.y+thumb.y),
+                rim,6*u,0,s.panelImage==i?3*u:1*u);
+            ImGui::PopID();
+            if (i%3!=2 && i<6) ImGui::SameLine(0,4*u);
+        }
+    }
+    menu::Footnote(L(l,"点选图片作为面板本体背景；悬浮球保持原图不变。","Tap a picture to use it as the panel itself; the floating button stays unchanged."));
+    out.changed |= menu::Slider(L(l,"玻璃雾面强度","Glass frost strength"),&s.panelGlass,.25f,.90f,"%.2f");
+    menu::EndCard();
     menu::BeginCard();CardTitle(L(l,"快捷操作","Quick actions","Быстрые действия"));
     out.changed |= Toggle(L(l,"启用辅助","Enable assist","Включить помощь"),&s.assistEnabled);
     if (!r.helperConnected) menu::Footnote(L(l,"触控通道未连接：可显示检测结果，但无法执行辅助触控。","Touch helper offline: detections work, touch assistance is unavailable."));
@@ -272,10 +293,9 @@ ImVec2 WindowPosition(const Settings& s,const ImVec2& v,const ImVec2& size,const
     const float y=s.overlayY>=0?s.overlayY*std::max(0.0f,v.y-size.y):fallback.y;
     return {std::clamp(x,0.0f,std::max(0.0f,v.x-size.x)),std::clamp(y,0.0f,std::max(0.0f,v.y-size.y))};
 }
-Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,float density,const ImVec2& fallback, float& pendingScroll) {
+Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,float density,const ImVec2& fallback,float u,float& pendingScroll) {
     const ImGuiStyle saved=ImGui::GetStyle();
     const ImVec2 size=WindowSize(viewport,density,s.overlayScale);
-    const float u=std::clamp(std::max(size.x/650.0f,density*.85f),.7f,3.0f);
     palette(s.overlayDark,u);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha,s.overlayOpacity);
     ImGui::PushFont(nullptr,std::clamp(13.6f*u,12.0f,38.0f));
@@ -285,17 +305,52 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     Result result;result.bounds=ImVec4(pos.x,pos.y,pos.x+size.x,pos.y+size.y);
     ImDrawList* draw=ImGui::GetWindowDrawList();
     const float side=std::min(92*u,size.x*.23f),header=49*u,footer=43*u;
-    if (state.portrait) {
-        draw->AddImageRounded(state.portrait, pos, ImVec2(pos.x+size.x,pos.y+size.y), {0,0}, {1,1},
-                              ImGui::GetColorU32(ImVec4(1,1,1,0.55f)), 18*u);
-        draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),
-                            ImGui::GetColorU32(rgb(s.overlayDark?0x151A24:0xF4F1FA,.42f)),18*u);
-    } else {
-        draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),ImGui::GetColorU32(rgb(s.overlayDark?0x202233:0xF4F1FA,.97f)),18*u);
+    const int panelImage = std::clamp(s.panelImage, 0, 6);
+    if (state.panelImages[panelImage] != 0) {
+        ImVec2 uv0(0,0), uv1(1,1);
+        constexpr float kWallpaperAspect = 16.0f / 9.0f;
+        const float panelAspect = size.x / std::max(1.0f,size.y);
+        if (kWallpaperAspect > panelAspect) {
+            const float visible = panelAspect / kWallpaperAspect;
+            uv0.x = (1.0f-visible)*0.5f;
+            uv1.x = 1.0f-uv0.x;
+        } else {
+            const float visible = kWallpaperAspect / panelAspect;
+            uv0.y = (1.0f-visible)*0.5f;
+            uv1.y = 1.0f-uv0.y;
+        }
+        draw->AddImageRounded(ImTextureRef(state.panelImages[panelImage]), pos,
+                              ImVec2(pos.x+size.x,pos.y+size.y), uv0, uv1,
+                              IM_COL32(255,255,255,255), 22*u);
     }
-    draw->AddRectFilled(pos,ImVec2(pos.x+side,pos.y+size.y),ImGui::GetColorU32(rgb(s.overlayDark?0x2E3048:0xEAE3F5,.58f)),18*u,ImDrawFlags_RoundCornersLeft);
-    draw->AddLine(ImVec2(pos.x+side,pos.y+8*u),ImVec2(pos.x+side,pos.y+size.y-8*u),ImGui::GetColorU32(ImGuiCol_Border));
-    draw->AddRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),ImGui::GetColorU32(ImGuiCol_Border),18*u);
+    // Liquid-glass stack: tinted frosted pane, subtle vertical light gradient, fine inner rim and a soft upper gleam.
+    const float glass = std::clamp(s.panelGlass, 0.25f, 0.90f);
+    ImVec4 glassTint = rgb(s.overlayDark?0x0D1522:0xB8DAF4,glass*0.38f);
+    ImGui::PushStyleColor(ImGuiCol_Button,ImVec4(glassTint.x,glassTint.y,glassTint.z,.26f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered,ImVec4(glassTint.x,glassTint.y,glassTint.z,.44f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive,ImVec4(.76f,.91f,1.0f,.52f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg,ImVec4(glassTint.x,glassTint.y,glassTint.z,.24f));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered,ImVec4(glassTint.x,glassTint.y,glassTint.z,.38f));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg,ImVec4(glassTint.x,glassTint.y,glassTint.z,.72f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,8*u);
+    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding,8*u);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,18*u);
+    const ImVec4 bodyTint = rgb(s.overlayDark?0x152337:0xA8D0EF,glass*.24f);
+    draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),
+                        ImGui::GetColorU32(bodyTint),22*u);
+    draw->AddRectFilledMultiColor(ImVec2(pos.x+1*u,pos.y+1*u),ImVec2(pos.x+size.x-1*u,pos.y+size.y-1*u),
+        IM_COL32(255,255,255,52),IM_COL32(255,255,255,12),IM_COL32(170,220,255,8),IM_COL32(255,255,255,30));
+    draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+header),
+                        IM_COL32(255,255,255,44),22*u,ImDrawFlags_RoundCornersTop);
+    draw->AddRectFilled(pos,ImVec2(pos.x+side,pos.y+size.y),
+                        IM_COL32(190,225,255,26),22*u,ImDrawFlags_RoundCornersLeft);
+    draw->AddLine(ImVec2(pos.x+side,pos.y+8*u),ImVec2(pos.x+side,pos.y+size.y-8*u),
+                  IM_COL32(255,255,255,105));
+    draw->AddLine(ImVec2(pos.x+22*u,pos.y+1*u),ImVec2(pos.x+size.x-22*u,pos.y+1*u),
+                  IM_COL32(255,255,255,190),2*u);
+    draw->AddRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),IM_COL32(255,255,255,150),22*u);
+    draw->AddRect(ImVec2(pos.x+2*u,pos.y+2*u),ImVec2(pos.x+size.x-2*u,pos.y+size.y-2*u),
+                  ImGui::GetColorU32(ImVec4(1,1,1,.24f)),20*u);
     ImGui::SetCursorScreenPos(ImVec2(pos.x+side+12*u,pos.y+6*u));
     ImGui::InvisibleButton("##move",ImVec2(std::max(1.0f,size.x-side-58*u),header-10*u));
     if(ImGui::IsItemActive()&&!s.overlayLocked&&!s.streamerMode&&ImGui::IsMouseDragging(0)) {
@@ -327,7 +382,7 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     ImVec2 childPos=ImGui::GetWindowPos(),childSize=ImGui::GetWindowSize();
     result.scrollArea=ImVec4(childPos.x,childPos.y,childPos.x+childSize.x-ImGui::GetStyle().ScrollbarSize-ImGui::GetFontSize(),childPos.y+childSize.y);
     Result page;
-    switch(state.page){case Page::Home:page=Home(state,s,r);break;case Page::Visuals:page=Visuals(s);break;case Page::Detection:page=Detection(s,r);break;case Page::Aim:page=Aim(s,r);break;case Page::Touch:page=Touch(s,r);break;case Page::Performance:page=Performance(s,r);break;case Page::System:page=System(state,s,r);break;default:break;}
+    switch(state.page){case Page::Home:page=Home(state,s,r,u);break;case Page::Visuals:page=Visuals(s);break;case Page::Detection:page=Detection(s,r);break;case Page::Aim:page=Aim(s,r);break;case Page::Touch:page=Touch(s,r);break;case Page::Performance:page=Performance(s,r);break;case Page::System:page=System(state,s,r);break;default:break;}
     result.changed |= page.changed;if(page.action!=Action::None)result.action=page.action;
     if(pendingScroll != 0.0f) {
         ImGui::SetScrollY(ImGui::GetScrollY() + pendingScroll);
@@ -338,6 +393,7 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     ImGui::SetCursorScreenPos(ImVec2(pos.x+side+14*u,pos.y+size.y-footer+5*u));
     const bool notice=ImGui::GetTime()<state.noticeUntil;
     ImGui::TextDisabled("%s",notice?state.notice.c_str():L(s.language,"点击外部收起","Tap outside to close"));
-    ImGui::End();ImGui::PopFont();ImGui::PopStyleVar();ImGui::GetStyle()=saved;return result;
+    ImGui::End();ImGui::PopFont();ImGui::PopStyleVar(4);ImGui::PopStyleColor(6);
+    ImGui::PopStyleVar();ImGui::GetStyle()=saved;return result;
 }
 } // namespace aimbuddy::origin
