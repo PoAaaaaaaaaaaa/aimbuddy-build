@@ -1,7 +1,10 @@
 package com.aimbuddy
 
 import android.content.Context
-import android.content.res.AssetManager
+import android.content.res.Resources
+import android.graphics.BitmapFactory
+import android.opengl.GLES30
+import android.opengl.GLUtils
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -36,6 +39,14 @@ class OverlayView(
     var hasFrame: Boolean = false
         private set
     private var renderer: RenderThread? = null
+    private val tilt = PanelTilt(this)
+    private var panelActive = false
+
+    fun setPanelActive(active: Boolean) {
+        if (active == panelActive) return
+        panelActive = active
+        if (active) tilt.start() else tilt.stop()
+    }
     private val location = IntArray(2)   // where the view sits on the screen, read again on every layout
 
     init {
@@ -46,7 +57,7 @@ class OverlayView(
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
         hasFrame = false
         Log.i(TAG, "Surface available: ${width}x$height")
-        renderer = RenderThread(surface, width, height, context.assets, context.resources.displayMetrics.density)
+        renderer = RenderThread(surface, width, height, resources, tilt)
             .also { it.start() }
     }
 
@@ -61,6 +72,7 @@ class OverlayView(
      */
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         Log.i(TAG, "Surface destroyed")
+        setPanelActive(false)
         renderer?.quit()
         renderer = null
         hasFrame = false
@@ -117,8 +129,8 @@ private class RenderThread(
     private val texture: SurfaceTexture,
     private val width: Int,
     private val height: Int,
-    private val assets: AssetManager,
-    private val density: Float,
+    private val resources: Resources,
+    private val tilt: PanelTilt,
 ) : Thread("aimbuddy-overlay-gl") {
 
     private val tasks = ConcurrentLinkedQueue<Runnable>()
@@ -143,16 +155,38 @@ private class RenderThread(
         }
     }
 
+    // ImGui blends straight alpha. Decode separately so the ImageView keeps its premultiplied bitmap.
+    private fun uploadPortrait(texture: IntArray): Float {
+        val bitmap = BitmapFactory.decodeResource(resources, R.drawable.overlay_bubble,
+            BitmapFactory.Options().apply { inPremultiplied = false; inScaled = false }) ?: return 0f
+        val target = GLES30.GL_TEXTURE_2D
+        try {
+            GLES30.glGenTextures(1, texture, 0)
+            GLES30.glBindTexture(target, texture[0])
+            GLES30.glTexParameteri(target, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+            GLES30.glTexParameteri(target, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLUtils.texImage2D(target, 0, bitmap, 0)
+            GLES30.glGenerateMipmap(target)
+            return bitmap.width.toFloat() / bitmap.height
+        } finally {
+            GLES30.glBindTexture(target, 0)
+            bitmap.recycle()
+        }
+    }
+
     private fun render() {
+        val portrait = IntArray(1)
         var egl: EglSession? = null
         try {
             egl = EglSession(texture)
-            OverlayNative.attach(assets, width, height, density)
+            val aspect = runCatching { uploadPortrait(portrait) }.getOrDefault(0f)
+            OverlayNative.attach(resources.assets, width, height, resources.displayMetrics.density, portrait[0], aspect)
             while (!quitting) {
                 while (true) {
                     (tasks.poll() ?: break).run()
                 }
-                if (OverlayNative.drawFrame() && !egl.swap()) {
+                val pose = tilt.angles
+                if (OverlayNative.drawFrame(pose.roll, pose.pitch) && !egl.swap()) {
                     Log.i(TAG, "The surface is gone; the renderer stops")
                     break
                 }
@@ -162,6 +196,7 @@ private class RenderThread(
         } finally {
             // Native objects belong to the OpenGL context, so they are freed before it is.
             runCatching { OverlayNative.detach() }
+            if (portrait[0] != 0) GLES30.glDeleteTextures(1, portrait, 0)
             egl?.release()
             Log.i(TAG, "Renderer ended")
         }

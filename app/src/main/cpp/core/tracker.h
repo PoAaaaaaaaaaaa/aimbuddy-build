@@ -201,6 +201,9 @@ public:
      */
     int snapshot(int64_t atNs, TrackView* out, int capacity, bool includeHidden = false) const;
 
+    // Project both times from one tracker revision. Entries share indices and visibility at nowNs.
+    int snapshotPair(int64_t nowNs, int64_t futureNs, TrackView* now, TrackView* future, int capacity) const;
+
     /**
      * Nudges a track's position by a measurement taken from the picture between detections.
      *

@@ -14,32 +14,20 @@ like a hand is paid.
 
 `core/frame_sync.h` and the pipeline now decide when a step is worth taking. Every finished result is numbered
 (`DetectionBatch::sequence`) and announced through `DetectionPipeline::setFrameSink`, which wakes the aim loop's sleep;
-everything else about its cadence is unchanged, so the PID still sees even steps. The loop acts on a new result once —
-two results of one picture are one picture — never within 2 ms of the last step, and never on a result already older than
-40 ms, because a picture acted on *at once* after a stall is worse than one acted on at the next tick with its real age.
+the regular 8 ms deadline does not advance on an early step. The loop coalesces notifications, rejects duplicate or
+out-of-order sequence numbers, and enforces a 2 ms minimum interval. Results waiting over 40 ms do not cause extra steps.
 
-`AimLoop::Stats::frameLagMs` and `frameSteps` report how long a picture waited and how many steps answered one, and a log
-line writes them about once a second. That is what a run on a phone can be judged by.
+`AimLoop::Stats::frameLagMs` reports the latest result-ready to control-step interval, not end-to-end latency.
+`frameSteps` counts responses since start. The loop logs the latest sample after warm-up and then every five seconds.
 
-### Added — the floating button is the player's picture, and it follows the hand
+`Tracker::snapshotPair` projects both times from the same tracker revision. The distance filter advances only on new
+capture timestamps. Intermediate control steps project a copy so delayed frames cannot count the same time twice.
 
-The button was a round monogram in a corner it had been left in. It is now the image the player supplied
-(`res/drawable-nodpi/overlay_bubble.png`), it opens at the **centre** of the screen, and it moves with the way the device
-is held:
+### Changed: tilt follows the expanded panel
 
-- past about 6° of roll it **turns towards the eye**, by a little over half the roll, capped at 32°;
-- it **slides away from the lowered side** — the side the hand holding the phone is on — towards the middle of the
-  screen, by up to 16% of the screen's shorter side, always kept whole on screen;
-- below 6° nothing happens, because that is how differently two people hold the same phone; the correction fades in
-  between 6° and 26°, so there is no jump at the threshold.
-
-The geometry is `core/overlay_lean.h`, which is pure arithmetic with eight tests; `BubblePlacement` in Kotlin mirrors it
-so the window can be moved without a JNI call per display frame, and a unit test pins the constants together. The device
-is read by `TiltReader`, which fuses the accelerometer with the gyroscope where there is one — the accelerometer alone is
-shaken by several degrees by the thumb dragging the button — and is registered only while the button is on screen.
-
-`StaticBubbleView` is gone; `LeanBubbleView` draws the picture. A drag still moves the button and a hold still stops the
-assist.
+The floating portrait starts in the centre and stays where dragged. The panel uses the same portrait in its header.
+The panel compensates for device roll and pitch with a bounded perspective transform. Touch coordinates are mapped
+back into the panel, and the angle holds steady during gestures. The closed button uses no motion sensors.
 
 ### Changed — the target is chosen by the app, from what it can measure
 
@@ -52,11 +40,9 @@ it is on screen.
 worth as *shares* of it. The shares are bounded on purpose (0.75, 0.9 and 0.5), so a box the detector is unsure of, or
 one seen once, never outweighs a target that is simply closer.
 
-The switching policy is derived the same way by `switchPolicyFor`: how much closer a rival must be, and for how long,
-comes from how much better it actually is, whether it has been proven, how well the current target is known, and whether
-the crosshair is in the middle of a correction. A rival half as far is taken at once; one only slightly nearer has to
-stay so for longer; one that is barely nearer is not taken at all. `AimSettings::setSwitching` still pins the old numbers
-and still turns the derived policy off, so every existing measurement of the old behaviour remains meaningful.
+Ranking uses the selected zone and confirmed same-frame landmarks. `switchPolicyFor` separates the required advantage
+from how long it has to last. Only new capture timestamps advance automatic confirmation while both targets are visible.
+`AimSettings::setSwitching` still pins the old policy for comparison tests.
 
 ### Changed — the aim like a hand is scaled by how large the target is
 
@@ -68,11 +54,8 @@ for it.
 
 ### Tests
 
-`frame_sync_test.cpp`, `overlay_lean_test.cpp` and `aim_target_pick_test.cpp` are new; 21 new native tests and 9 new
-Kotlin tests. The native suite is 474 tests. The eleven that fail on this machine are the same eleven that failed before
-any of this was written, and all are environmental: nine `screenrecord` tests that need a phone's script environment, one
-touch-ID expectation that differs on-device, and one camera-calibration confidence assertion. Every test selected by
-`aim_`, `human_aim`, `frame_sync`, `overlay_lean` and `target_pick` passes.
+`frame_sync_test.cpp` and `aim_target_pick_test.cpp` cover frame timing and selection. `PanelTiltTest.kt` and
+`overlay_lean_test.cpp` cover display rotation, sensor input, projected bounds and touch mapping.
 
 ### Fixed — volume up opens the floating menu directly
 

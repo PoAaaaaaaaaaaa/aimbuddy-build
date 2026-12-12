@@ -1,6 +1,7 @@
 #ifndef AIMBUDDY_CORE_FRAME_SYNC_H
 #define AIMBUDDY_CORE_FRAME_SYNC_H
 
+#include <algorithm>
 #include <cstdint>
 
 namespace aimbuddy {
@@ -37,14 +38,17 @@ public:
      * Called for every result the pipeline finishes with; a result that is not newer than the last one is ignored, so a
      * repeated notification (or a late one from a superseded frame) cannot cause an extra step.
      */
-    void noteFrame(uint32_t sequence, int64_t readyNs) {
-        if (received_ && sequence == sequence_) {
-            return;
+    bool noteFrame(uint32_t sequence, int64_t readyNs) {
+        // Serial arithmetic: zero is newer than UINT32_MAX; a delayed callback is not.
+        const uint32_t advance = sequence - sequence_;
+        if (received_ && (advance == 0 || advance >= 0x80000000u)) {
+            return false;
         }
         received_ = true;
         sequence_ = sequence;
         readyNs_ = readyNs;
         pending_ = true;
+        return true;
     }
 
     /// True while the newest result has not been acted on.
@@ -57,13 +61,26 @@ public:
      * within `kMinStepGapNs` of the step that last acted on one.
      */
     bool due(int64_t nowNs) const {
-        if (!pending_) {
+        if (!pending_ || nowNs < readyNs_) {
             return false;
         }
         if (stepped_ && nowNs - lastStepNs_ < kMinStepGapNs) {
             return false;
         }
         return nowNs - readyNs_ <= kFreshNs;
+    }
+
+    // A notification changes the deadline, but is not itself permission to step.
+    int64_t deadline(int64_t nowNs, int64_t regularNs) {
+        if (pending_ && nowNs - readyNs_ > kFreshNs) discard();
+        const int64_t wanted = pending_ ? std::min(regularNs, readyNs_) : regularNs;
+        return stepped_ ? std::max(wanted, lastStepNs_ + kMinStepGapNs) : wanted;
+    }
+
+    // Early steps do not spend the next periodic tick. Skip missed ticks after a stall.
+    static int64_t nextTick(int64_t regularNs, int64_t stepNs, int64_t periodNs) {
+        if (stepNs < regularNs) return regularNs;
+        return stepNs - regularNs >= periodNs ? stepNs + periodNs : regularNs + periodNs;
     }
 
     /// Notes that a step has been taken at `nowNs`, whether it was due to a new result or the regular cadence.

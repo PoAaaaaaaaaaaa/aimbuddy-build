@@ -493,6 +493,8 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     g_settingsStore.update([](Settings& current) { current.assistEnabled = false; });
     g_cameraMotion.clear();
     g_pipeline.setColourSink(keepLearnedColour);
+    // Publish the callback before starting the worker that reads it.
+    g_pipeline.setFrameSink([](uint32_t sequence, int64_t readyNs) { g_aimLoop.noteFrame(sequence, readyNs); });
     g_pipeline.start();
     g_aimLoop.setConfigSource(makeAimLoopConfig);
     g_aimLoop.setLearnedSink(keepLearnedCamera);
@@ -500,8 +502,6 @@ JNIEXPORT jboolean JNICALL Java_com_aimbuddy_NativeBridge_start(JNIEnv* /* env *
     // together, which is why the aim loop reports the lock through a callback instead of reaching for the pipeline.
     g_aimLoop.setLockSink([](int trackId) { g_pipeline.setLockedTrackId(trackId); });
     g_aimLoop.setOverlaySink([](bool openMenu) { callBridge("onOverlayCommand", "(Z)V", true, openMenu); });
-    // Woken by every finished result, so a picture is acted on the moment it exists instead of at the loop's next tick.
-    g_pipeline.setFrameSink([](uint32_t sequence, int64_t readyNs) { g_aimLoop.noteFrame(sequence, readyNs); });
     g_aimLoop.start();
     return JNI_TRUE;
 }

@@ -164,7 +164,8 @@ inline const TrackView* findHeadFor(const TrackView& body, const TrackView* view
     const TrackView* best = nullptr;
     for (int i = 0; i < count; ++i) {
         const TrackView& candidate = views[i];
-        if (profile.roleOf(candidate.classId) != ClassRole::kHead) {
+        if (profile.roleOf(candidate.classId) != ClassRole::kHead || candidate.phase != TrackPhase::kTracked ||
+            candidate.lastSeenNs != body.lastSeenNs || candidate.opacity <= 0.f) {
             continue;
         }
         if (!headBelongsToBody(body, candidate)) {

@@ -20,7 +20,7 @@ object OverlayNative {
      * fonts and `density` is the screen's pixels per dp, which the menu's sizes follow. GL thread.
      */
     @JvmStatic
-    external fun attach(assets: AssetManager, width: Int, height: Int, density: Float)
+    external fun attach(assets: AssetManager, width: Int, height: Int, density: Float, portrait: Int, aspect: Float)
 
     /** The surface changed size. GL thread. */
     @JvmStatic
@@ -31,7 +31,10 @@ object OverlayNative {
      * must not be swapped for it: the view still shows the last one. GL thread.
      */
     @JvmStatic
-    external fun drawFrame(): Boolean
+    external fun drawFrame(roll: Float, pitch: Float): Boolean
+
+    @JvmStatic
+    external fun panelVisible(): Boolean
 
     /** Stops drawing and frees what was made for the OpenGL context, which must still be current. GL thread. */
     @JvmStatic

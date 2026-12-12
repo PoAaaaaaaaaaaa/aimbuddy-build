@@ -85,7 +85,11 @@ void AimLoop::start() {
         return;
     }
     // A new run talks to a helper that has been told nothing yet, whatever the last run's helper knew.
-    keysConfig_.forget();    // And a new run's first picture is new whatever the pipeline's counter says, so the loop answers it at once.
+    keysConfig_.forget();
+    frameSteps_.store(0, std::memory_order_relaxed);
+    frameLagNs_.store(0, std::memory_order_relaxed);
+    loggedFrameLags_ = 0;
+    lastFrameLagLogNs_ = 0;
     {
         std::lock_guard<std::mutex> lock(wakeMutex_);
         frameSync_.reset();
@@ -94,9 +98,12 @@ void AimLoop::start() {
 }
 
 void AimLoop::stop() {
-    if (!running_.exchange(false, std::memory_order_acq_rel) && !thread_.joinable()) {
-        return;
+    {
+        std::lock_guard<std::mutex> lock(wakeMutex_);
+        running_.store(false, std::memory_order_release);
+        acceptFrames_ = false;
     }
+    wake_.notify_all();
     if (thread_.joinable()) {
         thread_.join();
     }
@@ -113,7 +120,7 @@ AimLoop::Stats AimLoop::stats() const {
     stats.helperReason = link_->reason();
     stats.fingerDown = fingerDown_.load(std::memory_order_relaxed);
     stats.lockedTrack = lockedTrack_.load(std::memory_order_relaxed);
-    stats.frameLagMs = static_cast<float>(frameSync_.lastLagNs() / 1'000) * 0.001f;
+    stats.frameLagMs = frameLagNs_.load(std::memory_order_relaxed) * 1e-6f;
     stats.frameSteps = frameSteps_.load(std::memory_order_relaxed);
     return stats;
 }
@@ -121,7 +128,7 @@ AimLoop::Stats AimLoop::stats() const {
 void AimLoop::noteFrame(uint32_t sequence, int64_t readyNs) {
     {
         std::lock_guard<std::mutex> lock(wakeMutex_);
-        frameSync_.noteFrame(sequence, readyNs);
+        if (!acceptFrames_ || !frameSync_.noteFrame(sequence, readyNs)) return;
     }
     wake_.notify_one();
 }
@@ -156,39 +163,35 @@ void AimLoop::run() {
         }
 
         const bool active = config_.enabled && link_->isConnected();
+        if (active) syncDisplayWithHelper();
+        int64_t stepNs;
         bool answeredFrame = false;
-        if (active) {
-            syncDisplayWithHelper();
-            // A picture that has just finished is acted on now rather than at the next tick: that is the difference
-            // between the aim being one control period behind the screen and being up to date with it.
-            bool due = false;
-            {
-                std::lock_guard<std::mutex> lock(wakeMutex_);
-                due = frameSync_.due(nowNs);
-            }
-            stepWhileActive(nowNs, due);
-            answeredFrame = due;
-        } else {
-            standDown(nowNs);
+        {
             std::lock_guard<std::mutex> lock(wakeMutex_);
-            frameSync_.discard();   // nothing to answer while the assist is off; the next run starts afresh
+            if (!running_.load(std::memory_order_acquire)) break;
+            acceptFrames_ = active;
+            stepNs = steadyNowNs();
+            if (active) {
+                answeredFrame = frameSync_.due(stepNs);
+                frameSync_.stepped(stepNs);
+            } else {
+                frameSync_.discard();
+            }
         }
-        if (answeredFrame) {
-            frameSteps_.fetch_add(1, std::memory_order_relaxed);
+        if (active) {
+            stepWhileActive(stepNs, answeredFrame);
+        } else {
+            standDown(stepNs);
         }
 
-        // Sleep to the next step on an absolute clock so the rate does not drift; after a long
-        // stall start afresh rather than trying to catch up with a burst of steps.
-        nextNs += active ? kActivePeriodNs : kIdlePeriodNs;
-        const int64_t afterNs = steadyNowNs();
-        if (nextNs < afterNs) {
-            nextNs = afterNs;
-        }
-        // The wait ends on the next step's time, or at once if a picture finishes before it. Waking early does not
-        // move `nextNs`, so a frame that arrives in between is answered without shifting the regular cadence.
+        nextNs = active ? FrameSync::nextTick(nextNs, stepNs, kActivePeriodNs) : stepNs + kIdlePeriodNs;
         std::unique_lock<std::mutex> lock(wakeMutex_);
-        wake_.wait_until(lock, std::chrono::steady_clock::time_point(std::chrono::nanoseconds(nextNs)),
-                         [this] { return !running_.load(std::memory_order_acquire) || frameSync_.pending(); });
+        while (running_.load(std::memory_order_acquire)) {
+            const int64_t checkNs = steadyNowNs();
+            const int64_t deadline = active ? frameSync_.deadline(checkNs, nextNs) : nextNs;
+            if (checkNs >= deadline) break;
+            wake_.wait_for(lock, std::chrono::nanoseconds(deadline - checkNs));
+        }
     }
 
     // Leaving: whatever the settings say, the finger comes off and the touchscreen goes back.
@@ -313,15 +316,6 @@ void AimLoop::sendOutput(const AimOutput& output) {
 
 void AimLoop::stepWhileActive(int64_t nowNs, bool answerToFrame) {
     wasActive_ = true;
-    // The picture this step acts on has now been dealt with, whether the step moved anything or not: keeping it pending
-    // would have the loop ask again on every pass and answer the same picture twice.
-    {
-        std::lock_guard<std::mutex> lock(wakeMutex_);
-        frameSync_.stepped(nowNs);
-    }
-    if (answerToFrame) {
-        logFramePacing(nowNs);
-    }
     const touch::protocol::State state = link_->state();
     if (state == touch::protocol::State::kMerging) {
         if (!wasMerging_) {
@@ -339,6 +333,11 @@ void AimLoop::stepWhileActive(int64_t nowNs, bool answerToFrame) {
             return;
         }
         sendOutput(controller_.step(nowNs, *tracker_, *profile_, readPlayer(nowNs)));
+        if (answerToFrame) {
+            frameLagNs_.store(frameSync_.lastLagNs(), std::memory_order_relaxed);
+            frameSteps_.fetch_add(1, std::memory_order_relaxed);
+            logFramePacing(nowNs);
+        }
 #ifdef AIMBUDDY_DEBUG_HOOKS
         recordTrace(nowNs);
 #endif
@@ -376,7 +375,7 @@ void AimLoop::stepWhileActive(int64_t nowNs, bool answerToFrame) {
  * This is the number the whole change is about: the aim used to wait for its own next tick, so every result was acted
  * on up to one control period late (8 ms), and it was paid on top of the detector's own latency at every frame. Seeing
  * it in the log is how a run on a phone says whether the loop is now keeping up with the screen or still falling in
- * behind it. Logged about once a second, never per step: a log line per frame at 30 Hz would cost more than it says.
+ * behind it. Log the latest sample periodically, not every frame.
  */
 void AimLoop::logFramePacing(int64_t nowNs) {
     if (loggedFrameLags_ < kFrameLagSamples) {
@@ -384,7 +383,8 @@ void AimLoop::logFramePacing(int64_t nowNs) {
         if (loggedFrameLags_ < kFrameLagSamples) {
             return;
         }
-        LOGI("Aim steps follow the picture: %llu steps taken on a finished frame, %.2f ms behind it on average",
+        lastFrameLagLogNs_ = nowNs;
+        LOGI("Aim steps follow the picture: %llu steps taken on a finished frame, latest lag %.2f ms",
              static_cast<unsigned long long>(frameSteps_.load(std::memory_order_relaxed)),
              frameSync_.lastLagNs() * 1e-6f);
         return;

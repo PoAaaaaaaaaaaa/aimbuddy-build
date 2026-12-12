@@ -45,6 +45,8 @@ struct Runtime {
 };
 
 struct State {
+    ImTextureID portrait = 0;
+    float portraitAspect = 0;
     Page page = Page::Home;
     std::string notice;
     double noticeUntil = 0.0;

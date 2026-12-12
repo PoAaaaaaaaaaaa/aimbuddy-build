@@ -296,7 +296,18 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
         s.overlayY=std::clamp((pos.y+delta.y)/std::max(1.0f,viewport.y-size.y),0.0f,1.0f);
         result.changed=true;
     }
-    draw->AddText(ImVec2(pos.x+side+16*u,pos.y+14*u),ImGui::GetColorU32(ImGuiCol_Text),"AimBuddy / 起源");
+    float titleX = pos.x + side + 14*u;
+    const float titleRight = pos.x + size.x - 48*u;
+    if (state.portrait && state.portraitAspect > 0 && titleRight - titleX > 48*u) {
+        const float h = header - 6*u, w = h * state.portraitAspect;
+        draw->AddImage(state.portrait, {titleX, pos.y+3*u}, {titleX+w, pos.y+3*u+h},
+                       {0,0}, {1,1}, ImGui::GetColorU32(ImVec4(1,1,1,1)));
+        titleX += w + 8*u;
+    }
+    const char* title = "AimBuddy / 起源";
+    if (titleX + ImGui::CalcTextSize(title).x > titleRight) title = "AimBuddy";
+    if (titleX + ImGui::CalcTextSize(title).x <= titleRight)
+        draw->AddText({titleX,pos.y+14*u},ImGui::GetColorU32(ImGuiCol_Text),title);
     ImGui::SetCursorScreenPos(ImVec2(pos.x+size.x-42*u,pos.y+8*u));
     if(ImGui::Button("X",ImVec2(31*u,30*u)))result.open=false;
     const float pitch=std::min(50*u,(size.y-91*u)/7.0f);

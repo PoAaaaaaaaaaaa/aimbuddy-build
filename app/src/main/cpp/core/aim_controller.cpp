@@ -297,16 +297,13 @@ void AimSettings::setSwitching(Switching switching) {
  * controller whether or not it is visible to the player:
  *
  *  - **How much closer the rival is.** A rival a little closer is not worth leaving a target for: the finger has to
- *    travel to it, and travelling costs more than the few pixels gained. The ratio asked for is therefore not a
- *    constant: it is at its loosest when the rival is much closer, and at its strictest when the two are nearly equal.
+ *    travel to it. A larger advantage shortens the observation window once the candidate qualifies.
  *  - **Whether the rival is worth taking at all.** Something seen twice is a suspicion. Taking the lock off a real
  *    enemy to chase a suspicion is the worst outcome this can produce, so a rival that is not yet proven has to be
  *    clearly better before it is even considered.
  *  - **How well the target being followed is known.** A target seen ten times, moving, is a person. A target seen
  *    three times, still, might be a flash of scenery. The better the target, the more a rival must beat it.
- *  - **How close the aim already is.** Halfway through a correction the crosshair is on its way somewhere, and
- *    changing the destination mid-flick leaves the finger overshooting both. Near the target, changing is cheap; in the
- *    middle of a flick, it is not.
+ *  - **How close the aim already is.** A nearly settled lock requires longer confirmation.
  *
  * The result is a ratio (how much closer the rival must be) and a hold (how long it must stay so). Both are then used
  * exactly the way the presets' numbers were, so the rest of the controller is untouched.
@@ -321,9 +318,9 @@ SwitchPolicy switchPolicyFor(const TrackView& current, float currentMetric, cons
     // How much better the rival is, as a fraction of the current target's cost: 0.3 means "a third cheaper".
     const float gain = currentMetric > 1e-3f ? std::clamp((currentMetric - rivalMetric) / currentMetric, 0.0f, 1.0f) : 1.0f;
     SwitchPolicy policy;
-    // A rival that is barely cheaper has to be very clearly proven and well placed; one that is half the cost is taken
-    // as soon as it has been seen to stay there. The two ends are 0.85 and 0.55, which is the range the presets spanned.
-    policy.ratio = lerp(0.85f, 0.55f, std::clamp(gain / 0.35f, 0.0f, 1.0f));
+    // Separate admission from hold time. Tightening the threshold as gain increased
+    // previously made even a persistent one-third advantage impossible to accept.
+    policy.ratio = 0.75f;
 
     // An unproven rival is a suspicion: require it to be a great deal cheaper before the lock moves at all.
     const float proven = std::clamp(static_cast<float>(rival.hits) / static_cast<float>(kProvenHits), 0.0f, 1.0f);
@@ -334,8 +331,8 @@ SwitchPolicy switchPolicyFor(const TrackView& current, float currentMetric, cons
 
     // The hold keeps the lock from flicking between two enemies standing near each other: it is longest when the rival
     // is only a little cheaper, and shortest when it is decisively so.
-    policy.holdSeconds = lerp(0.24f, 0.06f, std::clamp(gain / 0.35f, 0.0f, 1.0f));
-    // A crosshair still on its way is not free to change destination: wait longer before doing it.
+    policy.holdSeconds = lerp(0.24f, 0.06f, std::clamp((gain - 0.25f) / 0.25f, 0.0f, 1.0f));
+    // Protect a nearly settled lock from jitter around the crosshair.
     const float settled = std::clamp(1.0f - crosshairErrorPx / std::max(crosshairErrorPx + 1.0f, 200.0f), 0.0f, 1.0f);
     policy.holdSeconds += 0.10f * settled;
 
@@ -590,6 +587,7 @@ AimOutput AimController::lift() {
 void AimController::rankTargets(const TrackView* views, int count, const ModelProfile& profile, Candidate* best,
                                 Candidate* locked) const {
     const int lockedId = lockedTrackId();
+    const bool useHeads = settings_.zone != AimZone::kCenter && profile.hasHeadClass();
     for (int i = 0; i < count; ++i) {
         const TrackView& view = views[i];
         // Brief detector dropouts occur during a strafe or muzzle flash. Only the current lock
@@ -603,7 +601,10 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
             (view.phase != TrackPhase::kTracked && !shortMissedLock) || rivalIsDecoy || isGivenUp(view, lastStepNs_)) {
             continue;
         }
-        const AimPoint point = chooseAimPoint(view, nullptr, settings_.zone);
+        const auto* head = useHeads ? findHeadFor(view, views, count, profile) : nullptr;
+        const auto band = view.id == filteredId_ && filter_.isInitialised() ? filter_.band()
+            : bandForHeight(view.height, settings_.depth.nearHeightPx, settings_.depth.farHeightPx);
+        const auto point = chooseAimPointForBody(view, head, settings_.zone, band, settings_.farHeadPosition).point;
         const float distance = std::hypot(point.x - crosshairX_, point.y - crosshairY_);
         const bool isLocked = view.id == lockedId;
         // A locked target gets more room than a new one, and while the scene is being pushed it gets a great deal
@@ -622,10 +623,10 @@ void AimController::rankTargets(const TrackView* views, int count, const ModelPr
         // seen once, or has drawn very small can outweigh a target that is simply closer.
         const float metric = targetCost(view, distance);
         if (view.phase == TrackPhase::kTracked && (best->index < 0 || metric < best->metric)) {
-            *best = {i, metric};
+            *best = {i, metric, distance};
         }
         if (isLocked) {
-            *locked = {i, metric};
+            *locked = {i, metric, distance};
         }
     }
 }
@@ -814,11 +815,7 @@ int AimController::keepOrSwitchLock(int64_t nowNs, const TrackView* views, const
     SwitchPolicy policy{settings_.switchRatio, settings_.switchHoldSeconds};
     if (settings_.autoSwitch && best.index >= 0 && best.index != locked.index) {
         const TrackView& current = views[locked.index];
-        // How far the crosshair still is from the target it is following: the aim point, not the box centre, because
-        // that is what the finger is being asked to reach.
-        const AimPoint point = chooseAimPoint(current, nullptr, settings_.zone);
-        const float crosshairPx = std::hypot(point.x - crosshairX_, point.y - crosshairY_);
-        policy = switchPolicyFor(current, locked.metric, views[best.index], best.metric, crosshairPx);
+        policy = switchPolicyFor(current, locked.metric, views[best.index], best.metric, locked.distance);
     }
     // Keep the lock unless a rival has been clearly better for a while, so the assist does not
     // flick between two enemies standing near each other.
@@ -829,12 +826,13 @@ int AimController::keepOrSwitchLock(int64_t nowNs, const TrackView* views, const
         return locked.index;
     }
     const int rivalId = views[best.index].id;
-    if (rivalId_ != rivalId) {
+    const int64_t evidenceNs = settings_.autoSwitch ? views[best.index].lastSeenNs : nowNs;
+    if (rivalId_ != rivalId || evidenceNs < rivalSinceNs_) {
         rivalId_ = rivalId;
-        rivalSinceNs_ = nowNs;
+        rivalSinceNs_ = evidenceNs;
         return locked.index;
     }
-    if (nsToSeconds(nowNs - rivalSinceNs_) >= policy.holdSeconds) {
+    if (nsToSeconds(evidenceNs - rivalSinceNs_) >= policy.holdSeconds) {
         lockedId_.store(rivalId, std::memory_order_relaxed);
         rivalId_ = -1;
         // whether the crosshair landed on the old target says nothing of the new one, nor of the old one if the lock
@@ -873,6 +871,7 @@ int AimController::selectTarget(int64_t nowNs, const TrackView* views, int count
         // Switching hysteresis only compares two observed targets; it must not keep a prediction locked.
         // Without a rival, retain the identity briefly for a dropout, with the finger motionless.
         if (best.index < 0 && waitingForLostTarget(nowNs)) {
+            rivalId_ = -1;
             return -1;
         }
         forgetTarget();
@@ -889,7 +888,9 @@ int AimController::selectTarget(int64_t nowNs, const TrackView* views, int count
 bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, const Tracker& tracker,
                                  const ModelProfile& profile, Pursuit* pursuit) {
     // Who to follow, judged by where targets are on screen right now.
-    const int nowCount = tracker.snapshot(nowNs, nowViews_.data(), kMaxTracks);
+    const float leadS = std::max(0.0f, response.delayS);
+    const int64_t delayNs = static_cast<int64_t>(leadS * 1e9f);
+    const int nowCount = tracker.snapshotPair(nowNs, nowNs + delayNs, nowViews_.data(), futureViews_.data(), kMaxTracks);
     const int chosen = selectTarget(nowNs, nowViews_.data(), nowCount, profile);
     if (chosen < 0) {
         humanTargetId_ = -1;
@@ -908,7 +909,7 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     // than the projection, because feeding a projection back into a filter that made the projection is how an
     // estimate starts agreeing with itself instead of with the picture.
     const TrackView& measured = nowViews_[chosen];
-    updateFilter(nowNs, measured);
+    updateFilter(measured);
 
     // Where that target will be when a move made now takes effect.
     //
@@ -927,27 +928,14 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     // identical because both requests had run into `maxExtrapolateNs` and been cut to the same 150 ms. A double-counted
     // lead does not merely fail to help; the crosshair is driven to a place the target will not be, and the feedback
     // then chases that place.
-    const float leadS = std::max(0.0f, response.delayS);
-    const int64_t delayNs = static_cast<int64_t>(leadS * 1e9f);
-
-    // The projection now comes from the filter, not from the tracker's per-axis extrapolation. The difference matters
-    // for a target whose distance is changing: the tracker carries the screen speed forward unchanged, so a runner
-    // closing on the camera is led as if it were moving at its old, slower apparent speed, and a runner moving away is
-    // led past where it will be. The filter's prediction integrates the speed as it decays with distance.
     const Prediction predicted = predictTarget(nowNs, measured, leadS);
 
     // The tracker's own projection is still taken, and used for the box shape: it is what the overlay draws, and the
     // aim point must be on the box the player sees. The filter's height is smoother, and sets the distance band.
-    const int futureCount = tracker.snapshot(nowNs + delayNs, futureViews_.data(), kMaxTracks);
-    const TrackView* body = &nowViews_[chosen];
-    for (int i = 0; i < futureCount; ++i) {
-        if (futureViews_[i].id == body->id) {
-            body = &futureViews_[i];
-            break;
-        }
-    }
+    const TrackView* body = &futureViews_[chosen];
     // The band comes from the filter, which has seen the height over time, not from this one frame's box.
-    const TrackView* head = findHeadFor(*body, futureViews_.data(), futureCount, profile);
+    const TrackView* head = settings_.zone == AimZone::kCenter ? nullptr
+        : findHeadFor(*body, futureViews_.data(), nowCount, profile);
     const AimPointResult aim = chooseAimPointForBody(*body, head, settings_.zone, predicted.band, settings_.farHeadPosition);
 
     pursuit->body = body;
@@ -984,19 +972,18 @@ bool AimController::beginPursuit(int64_t nowNs, const CameraResponse& response, 
     return true;
 }
 /**
- * Feeds the newest measurement of the followed target into the filter, and moves it to now.
+ * Advance only from capture to capture. Intermediate control ticks are read-only.
  *
  * The filter is reset when the lock moves: what it knows about one target's speed and distance says nothing about
  * another's, and carrying it over is how a lock that switches between two targets at different ranges ends up aiming
  * at the wrong part of both.
  */
-void AimController::updateFilter(int64_t nowNs, const TrackView& body) {
+void AimController::updateFilter(const TrackView& body) {
     if (body.id != filteredId_) {
         filter_.setConfig(settings_.depth);
         filter_.reset(body.height);
         filteredId_ = body.id;
         filterSeenNs_ = body.lastSeenNs;
-        filterStepNs_ = body.lastSeenNs > 0 ? body.lastSeenNs : nowNs;
         pid_.setGains(settings_.pid);
         // The adapter eases from wherever the gains were, so it has to start at the tuning it is adapting, not at zero:
         // easing up from zero would spend the first steps with no brake at all and hold the integral at nothing.
@@ -1009,45 +996,14 @@ void AimController::updateFilter(int64_t nowNs, const TrackView& body) {
     // One update per detection, not one per control step: feeding the same box in sixty times a second would tell the
     // filter that the target is far more certain than it is, and its speed estimate would freeze.
     if (body.lastSeenNs > filterSeenNs_) {
-        const float dt = filterStepNs_ > 0 ? nsToSeconds(body.lastSeenNs - filterStepNs_) : kFirstStepS;
-        if (dt > 0.0f) {
-            filter_.predict(dt);
-        }
+        filter_.predict(nsToSeconds(body.lastSeenNs - filterSeenNs_));
         filter_.update(body.height, body.score);
         filterSeenNs_ = body.lastSeenNs;
-        filterStepNs_ = body.lastSeenNs;
-    }
-    // And forward to now, so the estimate describes this step and not the last detection.
-    //
-    // No camera shift is fed in, on purpose. The shift comes from the measured response, and the measured response is
-    // exactly what is wrong in the cases this filter has to survive — a game whose sensitivity is six times the guess,
-    // or a scene whose slide cannot be read at all. Handing a wrong shift to the filter means it absorbs the error as
-    // the target's own movement, and the estimate it produces is worse than no estimate. The tracker already does
-    // camera-compensated motion, with its own guard against a wrong response, and that is where the aim's velocity and
-    // lead come from. What this filter is for is the one thing the tracker does not estimate: how far away the target
-    // is. Height drifts slowly and is measured directly by every detection, so it does not need the shift.
-    const float sinceS = nsToSeconds(nowNs - filterStepNs_);
-    if (sinceS > 0.0f) {
-        // No camera shift is fed in, on purpose: the shift comes from the measured response, and a wrong response is
-        // exactly the case this filter has to survive. The tracker already does camera-compensated motion, with its own
-        // guard against a bad response, and that is where the aim's velocity and lead come from. What this filter is for
-        // is the one thing the tracker does not estimate — how far away the target is — and the height it reads that
-        // from drifts slowly enough not to need the shift.
-        // The shift is scaled by how far the camera's response can be trusted. When it cannot be trusted at all — a
-        // scene that cannot be read, or a game whose sensitivity is nothing like the guess — the shift is withheld
-        // rather than passed on as a guess: a wrong shift is worse than no shift, because the filter absorbs the error
-        // as the target's own movement and its estimate becomes a confident lie. That is what made a six-times-wrong
-        // gain throw the aim past the field of view.
-        float shiftX = 0.0f;
-        float shiftY = 0.0f;
-        motion_->shiftBetween(filterStepNs_, nowNs, &shiftX, &shiftY);
-        filter_.predict(sinceS);
-        filterStepNs_ = nowNs;
     }
 }
 
 /// Where the target will be when a move made now takes effect, from the filter.
-AimController::Prediction AimController::predictTarget(int64_t /*nowNs*/, const TrackView& body, float delayS) const {
+AimController::Prediction AimController::predictTarget(int64_t nowNs, const TrackView& body, float delayS) const {
     Prediction out;
     out.band = bandForHeight(body.height);
     if (body.id != filteredId_ || !filter_.isInitialised()) {
@@ -1070,9 +1026,10 @@ AimController::Prediction AimController::predictTarget(int64_t /*nowNs*/, const 
     out.velocityX = body.velocityX;
     out.velocityY = body.velocityY;
     out.velocityTrust = movingShareOf(body);
-    const DepthEkf::Estimate estimate = filter_.estimate();
-    out.height = estimate.valid ? filter_.predictHeight(ahead) : body.height;
-    out.band = estimate.valid ? estimate.band : bandForHeight(body.height);
+    DepthEkf projected = filter_;
+    projected.predict(nsToSeconds(nowNs - filterSeenNs_));
+    out.height = projected.predictHeight(ahead);
+    out.band = projected.band();
     out.leadSeconds = ahead;
     return out;
 }
@@ -1082,7 +1039,6 @@ void AimController::forgetFilter() {
     pid_.reset();
     filteredId_ = -1;
     filterSeenNs_ = 0;
-    filterStepNs_ = 0;
 }
 
 AimOutput AimController::putFingerDown(int64_t nowNs, const Pursuit& pursuit) {

@@ -124,6 +124,7 @@
 #include "imgui.h"
 #ifndef IMGUI_DISABLE
 #include "imgui_impl_opengl3.h"
+#include "../core/panel_pose.h"
 #include <stdio.h>
 #include <stdint.h>     // intptr_t
 #if defined(__APPLE__)
@@ -241,6 +242,7 @@ struct ImGui_ImplOpenGL3_Data
     GLuint          ShaderHandle;
     GLint           AttribLocationTex;       // Uniforms location
     GLint           AttribLocationProjMtx;
+    GLint           PanelTransform, PanelDepth, PanelClip;
     GLuint          AttribLocationVtxPos;    // Vertex attributes location
     GLuint          AttribLocationVtxUV;
     GLuint          AttribLocationVtxColor;
@@ -532,7 +534,7 @@ static void ImGui_ImplOpenGL3_SetupRenderState(ImDrawData* draw_data, int fb_wid
 // OpenGL3 Render function.
 // Note that this implementation is little overcomplicated because we are saving/setting up/restoring every OpenGL state explicitly.
 // This is in order to be able to run within an OpenGL engine that doesn't do so.
-void    ImGui_ImplOpenGL3_RenderDrawData(ImDrawData* draw_data)
+void    ImGui_ImplOpenGL3_RenderDrawData(ImDrawData* draw_data, const aimbuddy::PanelPose* pose)
 {
     // Avoid rendering when minimized, scale coordinates for retina displays (screen coordinates != framebuffer coordinates)
     int fb_width = (int)(draw_data->DisplaySize.x * draw_data->FramebufferScale.x);
@@ -606,6 +608,18 @@ void    ImGui_ImplOpenGL3_RenderDrawData(ImDrawData* draw_data)
     // Render command lists
     for (const ImDrawList* draw_list : draw_data->CmdLists)
     {
+        // In this overlay the game drawings are in the background list, not in ImGui windows.
+        const bool tilted = pose && pose->active() && bd->PanelTransform >= 0 &&
+            draw_list != ImGui::GetBackgroundDrawList() && draw_list != ImGui::GetForegroundDrawList();
+        if (tilted)
+        {
+            glUniform4f(bd->PanelTransform, pose->cx, pose->cy, pose->a, pose->b);
+            glUniform1f(bd->PanelDepth, pose->perspective);
+            glScissor(0, 0, fb_width, fb_height);
+        }
+        else if (bd->PanelTransform >= 0)
+            glUniform4f(bd->PanelTransform, 0, 0, 0, 0);
+
         // Upload vertex/index buffers
         // - OpenGL drivers are in a very sorry state nowadays....
         //   During 2021 we attempted to switch from glBufferData() to orphaning+glBufferSubData() following reports
@@ -658,7 +672,10 @@ void    ImGui_ImplOpenGL3_RenderDrawData(ImDrawData* draw_data)
                     continue;
 
                 // Apply scissor/clipping rectangle (Y is inverted in OpenGL)
-                GL_CALL(glScissor((int)clip_min.x, (int)((float)fb_height - clip_max.y), (int)(clip_max.x - clip_min.x), (int)(clip_max.y - clip_min.y)));
+                if (tilted)
+                    glUniform4fv(bd->PanelClip, 1, &pcmd->ClipRect.x);
+                else
+                    GL_CALL(glScissor((int)clip_min.x, (int)((float)fb_height - clip_max.y), (int)(clip_max.x - clip_min.x), (int)(clip_max.y - clip_min.y)));
 
                 // Bind texture, Draw
                 GL_CALL(glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)pcmd->GetTexID()));
@@ -897,13 +914,20 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
         "layout (location = 1) in vec2 UV;\n"
         "layout (location = 2) in vec4 Color;\n"
         "uniform mat4 ProjMtx;\n"
+        "uniform highp vec4 PanelTransform;\n"
+        "uniform highp float PanelDepth;\n"
+        "out highp vec2 LocalPos;\n"
         "out vec2 Frag_UV;\n"
         "out vec4 Frag_Color;\n"
         "void main()\n"
         "{\n"
         "    Frag_UV = UV;\n"
         "    Frag_Color = Color;\n"
-        "    gl_Position = ProjMtx * vec4(Position.xy,0,1);\n"
+        "    LocalPos = Position;\n"
+        "    vec2 d = Position - PanelTransform.xy;\n"
+        "    float w = 1.0 + PanelDepth * d.y;\n"
+        "    vec2 p = PanelTransform.xy * w + PanelTransform.z*d + PanelTransform.w*vec2(-d.y,d.x);\n"
+        "    gl_Position = ProjMtx * (PanelTransform.z > 0.0 ? vec4(p,0,w) : vec4(Position,0,1));\n"
         "}\n";
 
     const GLchar* vertex_shader_glsl_410_core =
@@ -944,6 +968,9 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
 
     const GLchar* fragment_shader_glsl_300_es =
         "precision mediump float;\n"
+        "uniform highp vec4 PanelTransform;\n"
+        "uniform highp vec4 PanelClip;\n"
+        "in highp vec2 LocalPos;\n"
         "uniform sampler2D Texture;\n"
         "in vec2 Frag_UV;\n"
         "in vec4 Frag_Color;\n"
@@ -951,6 +978,8 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
         "void main()\n"
         "{\n"
         "    Out_Color = Frag_Color * texture(Texture, Frag_UV.st);\n"
+        "    if (PanelTransform.z > 0.0 && (any(lessThan(LocalPos,PanelClip.xy)) ||\n"
+        "        any(greaterThanEqual(LocalPos,PanelClip.zw)))) discard;\n"
         "}\n";
 
     const GLchar* fragment_shader_glsl_410_core =
@@ -1019,6 +1048,9 @@ bool    ImGui_ImplOpenGL3_CreateDeviceObjects()
 
     bd->AttribLocationTex = glGetUniformLocation(bd->ShaderHandle, "Texture");
     bd->AttribLocationProjMtx = glGetUniformLocation(bd->ShaderHandle, "ProjMtx");
+    bd->PanelTransform = glGetUniformLocation(bd->ShaderHandle, "PanelTransform");
+    bd->PanelDepth = glGetUniformLocation(bd->ShaderHandle, "PanelDepth");
+    bd->PanelClip = glGetUniformLocation(bd->ShaderHandle, "PanelClip");
     bd->AttribLocationVtxPos = (GLuint)glGetAttribLocation(bd->ShaderHandle, "Position");
     bd->AttribLocationVtxUV = (GLuint)glGetAttribLocation(bd->ShaderHandle, "UV");
     bd->AttribLocationVtxColor = (GLuint)glGetAttribLocation(bd->ShaderHandle, "Color");

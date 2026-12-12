@@ -886,6 +886,22 @@ bool Tracker::nudgeFromPicture(int trackId, float dx, float dy, int64_t expected
     return false;
 }
 
+int Tracker::snapshotPair(int64_t nowNs, int64_t futureNs, TrackView* now, TrackView* future, int capacity) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    int written = 0;
+    for (int i = 0; i < trackCount_ && written < capacity; ++i) {
+        projectTrack(tracks_[i], nowNs, now[written]);
+        if (now[written].opacity <= 0.f) continue;
+        if (futureNs > nowNs) {
+            projectTrack(tracks_[i], futureNs, future[written]);
+        } else {
+            future[written] = now[written];
+        }
+        ++written;
+    }
+    return written;
+}
+
 int Tracker::snapshot(int64_t atNs, TrackView* out, int capacity, bool includeHidden) const {
     std::lock_guard<std::mutex> lock(mutex_);
     int written = 0;

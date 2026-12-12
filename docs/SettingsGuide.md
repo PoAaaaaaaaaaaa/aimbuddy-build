@@ -6,22 +6,16 @@ Where the settings are kept, and the limits each value is held to, are in `app/s
 
 ## The in-game menu
 
-The floating button over the game opens it. It opens at the centre of the screen, is drawn from the picture you chose, and turns and slides with the way the phone is held so that the hand holding it does not cover it. Visuals, Aim assist and Info are tabs at the top, and they stay in view while the page under them scrolls. Drag a finger up or down on a page to scroll it; a finger that moves sideways drags a slider instead. Close and Stop AimBuddy are at the bottom of every page. A tap outside the menu closes it, and holding the button for two seconds stops AimBuddy.
+Tap the floating button to open the menu. Choose a page from the sidebar, scroll vertically, or drag a slider horizontally. Tap outside the panel or press X to close it.
 
 ## Overlay
 
-### The floating button
+### Floating button and panel
 
-It is the picture the app ships, at the centre of the screen the first time the assist starts, and it is how the menu is
-opened, how the button is moved (a drag) and how AimBuddy is stopped (a hold). It follows the way the phone is held: past
-about six degrees of roll it turns towards your eye by a little over half the roll, and slides away from the lowered
-side — the side the hand holding the phone is on — towards the middle of the screen. The correction is at its fullest by
-about twenty-six degrees and is capped well inside the screen, so the button always stays somewhere a thumb can reach.
-Below six degrees nothing happens, because that is how differently two people hold the same phone. A phone without an
-accelerometer simply leaves the button where it is; nothing else about the overlay depends on it.
-
-The arithmetic is in `core/overlay_lean.h` with its tests, and `BubblePlacement` in Kotlin mirrors it so the window can
-be moved without a call into native code on every display frame.
+The button starts at the centre and stays where you drag it. Holding it for 1.5 seconds stops AimBuddy.
+The same portrait appears in the panel header. Only the open panel responds to tilt: it counter-rotates by up to
+8 degrees and adjusts perspective when tipped forward or back. The angle stays steady during a touch. This estimates
+orientation from the phone, without tracking your gaze. With no supported sensor, the panel stays flat.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
@@ -63,7 +57,7 @@ The assist starts off every time AimBuddy runs, because it moves the aim by itse
 | Reach | 220 px | Targets farther than this from the crosshair are left alone. |
 | Target pick | Built in | Which target to take when there are several. There is no setting for it: the app works it out, from how far each target is from the crosshair, how sure the detector is of it, how many times it has been seen, and how large it is on screen. Those three qualities count as shares of the distance, so a box the detector is unsure of, or one seen only once, never wins over an enemy that is simply closer. The assist keeps the target it has until another is cheaper by an amount it decides the same way, so it does not hop between two that are almost equally good. |
 | Once on target | Keep following | What the assist does when the crosshair is on a target. Keep following stays with it: it follows the target as it moves and brings the crosshair back if it drifts off. One correction lifts the finger after the crosshair has stayed on the target for a moment and leaves the aiming to you; it makes another correction only for the next target, or for the same one after it left the reach and came back. |
-| Switching targets | Derived | How readily the assist moves to another target that has come closer to the crosshair. There is no setting for it either, and for the same reason: how much closer a rival has to be is a fact about the two candidates, not a taste. A rival half as far is taken at once; one only slightly nearer has to stay so for longer; one that is barely nearer is not taken at all. A target that has only just appeared has to be clearly better before the lock moves to it, so a passing box does not pull the aim off a real enemy. |
+| Switching targets | Derived | While both targets remain visible, the new one must keep a clear advantage across detections. A larger advantage shortens the wait. Reading the same result again does not advance confirmation. A lost target is handled separately. |
 
 ## Game camera
 

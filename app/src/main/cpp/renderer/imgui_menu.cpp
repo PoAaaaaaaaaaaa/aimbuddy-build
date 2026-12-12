@@ -28,6 +28,7 @@
 #include "app_state.h"
 #include "core/drag_scroller.h"
 #include "core/fingerprint.h"
+#include "core/panel_pose.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_opengl3.h"
 #include "overlay/target_overlay.h"
@@ -101,6 +102,16 @@ std::atomic<int> g_menuBounds[4];
 
 ImVec2 g_menuSize = ImVec2(0.0f, 0.0f);
 bool g_menuWasVisible = false;
+// Render thread only. Input is mapped through the pose of the last presented menu.
+aimbuddy::PanelPose g_panelPose;
+float g_panelRoll = 0, g_panelPitch = 0;
+bool g_panelPressed = false;
+
+void resetPanelPose() {
+    g_panelRoll = g_panelPitch = 0;
+    g_panelPose = {};
+    g_panelPressed = false;
+}
 bool g_streamerModeApplied = false;
 std::chrono::steady_clock::time_point g_lastTick{};
 float g_measuredFps = 0.0f;
@@ -698,6 +709,7 @@ void deliverToMenu(const aimbuddy::ScrollDecision& decision, int action, float x
 
 /// Forgets the finger, so a press that was cut short (the menu closed) cannot stay down for next time.
 void resetTouch() {
+    g_panelPressed = false;
     g_scroller.cancel();
     g_pendingScrollPx = 0.0f;
     if (!g_pressShown && g_touchSteps.empty()) {
@@ -1152,7 +1164,10 @@ float limitFrameRate() {
  */
 extern "C" JNIEXPORT void JNICALL
 Java_com_aimbuddy_OverlayNative_attach(JNIEnv* env, jclass /* clazz */, jobject assetManager, jint width, jint height,
-                                       jfloat density) {
+                                       jfloat density, jint portrait, jfloat aspect) {
+    resetPanelPose();
+    g_originState.portrait = static_cast<GLuint>(portrait);
+    g_originState.portraitAspect = aspect;
     g_windowWidth = width;
     g_windowHeight = height;
     g_dp = density > 0.0f ? density : 2.0f;
@@ -1190,6 +1205,7 @@ Java_com_aimbuddy_OverlayNative_attach(JNIEnv* env, jclass /* clazz */, jobject 
 /// The overlay window changed size (the screen turned, or a bar came or went).
 extern "C" JNIEXPORT void JNICALL
 Java_com_aimbuddy_OverlayNative_resize(JNIEnv* /* env */, jclass /* clazz */, jint width, jint height) {
+    resetPanelPose();
     g_windowWidth = width;
     g_windowHeight = height;
     if (!g_imguiReady.load(std::memory_order_acquire)) {
@@ -1214,7 +1230,7 @@ Java_com_aimbuddy_OverlayNative_setOrigin(JNIEnv* /* env */, jclass /* clazz */,
  * drawn is not drawn again (false): the view already shows it, and the caller must not swap buffers for it.
  */
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */) {
+Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */, jfloat roll, jfloat pitch) {
     if (!g_imguiReady.load(std::memory_order_acquire)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(kNotReadyWaitMs));
         return JNI_FALSE;
@@ -1274,15 +1290,29 @@ Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */)
             NotifyStreamerModeChanged(g_streamerModeApplied);
         }
 
+        if (g_menuWasVisible) {
+            if (!g_panelPressed && !g_pressShown && g_touchSteps.empty()) {
+                const float blend = 1.f - std::exp(-deltaSeconds / .105f);
+                auto follow = [blend](float value, float target) {
+                    return std::abs(target - value) < .08f ? target : value + blend * (target - value);
+                };
+                g_panelRoll = follow(g_panelRoll, roll);
+                g_panelPitch = follow(g_panelPitch, pitch);
+            }
+            g_panelPose = aimbuddy::PanelPose::fit((g_menuRect[0] + g_menuRect[2]) * .5f,
+                (g_menuRect[1] + g_menuRect[3]) * .5f, g_menuSize.x, g_menuSize.y, g_panelRoll, g_panelPitch);
+        } else {
+            resetPanelPose();
+        }
         ImGui::Render();
         const ImDrawData* frame = ImGui::GetDrawData();
-        const uint64_t fingerprint = fingerprintOf(frame);
+        const uint64_t fingerprint = aimbuddy::mixIntoFingerprint(fingerprintOf(frame), &g_panelPose, sizeof(g_panelPose));
         if (g_hasDrawn && fingerprint == g_lastDrawnFingerprint && !hasTextureWork(frame)) {
             return JNI_FALSE;
         }
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
         glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData(), &g_panelPose);
         g_lastDrawnFingerprint = fingerprint;
         g_hasDrawn = true;
         return JNI_TRUE;
@@ -1319,6 +1349,12 @@ Java_com_aimbuddy_OverlayNative_touch(JNIEnv* /* env */, jclass /* clazz */, jin
     if (!g_menuVisible.load(std::memory_order_relaxed)) {
         return JNI_FALSE;
     }
+    if (action != kTouchCancelled && g_panelPose.active() && !g_panelPose.unproject(x, y)) {
+        resetTouch();
+        if (action == 0) g_menuVisible = false;
+        return JNI_TRUE;
+    }
+    g_panelPressed = action == 0 || action == 2;
     switch (action) {
         case 0:   // finger down: outside the menu it closes it, unless a list is open, which may reach out past the menu's edge
             if (!insideRect(g_menuRect, x, y) && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
@@ -1338,6 +1374,11 @@ Java_com_aimbuddy_OverlayNative_touch(JNIEnv* /* env */, jclass /* clazz */, jin
             break;
     }
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_aimbuddy_OverlayNative_panelVisible(JNIEnv*, jclass) {
+    return g_menuVisible.load(std::memory_order_relaxed) ? JNI_TRUE : JNI_FALSE;
 }
 
 /// Whether the overlay window should be touchable: only while the menu is open.
@@ -1392,6 +1433,9 @@ Java_com_aimbuddy_OverlayNative_setIconPosition(JNIEnv* /* env */, jclass /* cla
  */
 extern "C" JNIEXPORT void JNICALL
 Java_com_aimbuddy_OverlayNative_detach(JNIEnv* /* env */, jclass /* clazz */) {
+    resetPanelPose();
+    g_originState.portrait = 0;
+    g_originState.portraitAspect = 0;
     g_imguiReady.store(false, std::memory_order_release);
     g_menuVisible.store(false, std::memory_order_relaxed);
     g_zoneEditing.store(false, std::memory_order_relaxed);

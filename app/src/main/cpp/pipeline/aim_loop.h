@@ -151,7 +151,6 @@ private:
     void refreshConfig(int64_t nowNs);
     void reportLearned(int64_t nowNs);
     void syncDisplayWithHelper();
-    /// One step of the controller at `nowNs`; `answerToFrame` says whether it answers a finished picture.
     void stepWhileActive(int64_t nowNs, bool answerToFrame);
     void logChanges(touch::protocol::State state);
     void logFramePacing(int64_t nowNs);
@@ -186,6 +185,8 @@ private:
 
     /// Wakes the loop when a picture finishes, so the step is taken at once rather than up to 8 ms later.
     std::mutex wakeMutex_;
+    bool acceptFrames_ = false;  ///< Guarded by wakeMutex_; idle mode only polls for configuration changes.
+    std::atomic<int64_t> frameLagNs_{0};
     std::condition_variable wake_;   ///< Signalled by noteFrame(), waited on by the loop's sleep.
     std::atomic<uint64_t> frameSteps_{0};
 

@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
+import android.widget.ImageView
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -19,9 +20,7 @@ import kotlin.math.abs
  * The two windows AimBuddy puts over the game: a full screen one that draws the targets and the
  * menu, and the floating button that opens the menu.
  *
- * The button is the player's own picture, opened at the middle of the screen, and it follows the way the phone is held
- * (see [LeanBubbleView] and [TiltReader]): it turns towards the eye and slides away from the lowered side, which is the
- * side under the holding hand, so it is not the one thing on the screen that gets hidden by it.
+ * The button starts at the centre and stays where dragged. Only the open menu follows device tilt.
  *
  * The rules that keep the overlay from ever getting in the player's way:
  *  - The full screen window lets every touch through to the game. It only takes touches while the
@@ -51,9 +50,8 @@ class OverlayController(
 
     private var surface: OverlayView? = null
     private var surfaceParams: WindowManager.LayoutParams? = null
-    private var icon: LeanBubbleView? = null
+    private var icon: ImageView? = null
     private var iconParams: WindowManager.LayoutParams? = null
-    private var tilt: TiltReader? = null
     private val shield = SecureShield(context)
 
     private var streamerMode = false
@@ -160,6 +158,7 @@ class OverlayController(
         handler.removeCallbacks(removeShield)
         opening = false
         shield.hide()
+        surface?.setPanelActive(false)
         removeIcon()
         // The next time the windows open, the button opens at the middle of the screen again rather than where it was
         // last left. That is what "it opens where the eye already is" means: a corner it was dragged to in a previous
@@ -244,6 +243,7 @@ class OverlayController(
     private fun showMenuNow() {
         setTouchable(true)
         OverlayNative.showMenu(true)
+        surface?.setPanelActive(true)
     }
 
     /** ...and the menu stops being drawn before that window goes (see releaseTouches). */
@@ -260,6 +260,7 @@ class OverlayController(
      * must not catch a last frame of the menu, so the renderer gets time to draw the cleared picture and the system to show it.
      */
     private fun releaseTouches() {
+        surface?.setPanelActive(false)
         if (touchable) {
             setTouchable(false)
         }
@@ -306,9 +307,6 @@ class OverlayController(
             update(icon, params)
             OverlayNative.setIconPosition(iconX.toFloat(), iconY.toFloat())
         }
-        // A turn can change how the phone is held with respect to the screen: the placement is worked out again at once
-        // rather than waiting for the next sensor sample, which on a phone without a gyroscope can be a moment.
-        tilt?.let { onTilt(it.rollDegrees, it.pitchDegrees) }
     }
 
     private fun overlayType(): Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -370,6 +368,7 @@ class OverlayController(
         }
         if (wanted) {
             setTouchable(true)
+            surface?.setPanelActive(OverlayNative.panelVisible())
             if (streamerMode) {
                 handler.removeCallbacks(removeShield)
                 if (!shield.cover(shieldBounds())) {   // follows the menu, and covers it however it came to be open
@@ -385,10 +384,6 @@ class OverlayController(
     private fun addIcon() {
         val density = context.resources.displayMetrics.density
         val bounds = windowManager.maximumWindowMetrics.bounds
-        // The window is exactly as large as the picture. A window larger than the picture — room for the turn, say —
-        // would swallow taps meant for the game in its corners, because the system judges a turned window by its
-        // unturned rectangle. The picture is turned inside the window instead, and shrunk to fit while it is (see
-        // LeanBubbleView), so the button occupies exactly the pixels it looks like it occupies.
         val bubbleHeightPx = (BUBBLE_HEIGHT_DP * density).toInt().coerceAtLeast(1)
         val aspect = bubbleAspect()
         val bubbleWidthPx = (bubbleHeightPx * aspect).toInt().coerceAtLeast(1)
@@ -398,7 +393,10 @@ class OverlayController(
         val windowWidthPx = maxOf(bubbleWidthPx, minimumSidePx)
         val windowHeightPx = maxOf(bubbleHeightPx, minimumSidePx)
 
-        val view = LeanBubbleView(context).apply {
+        val view = ImageView(context).apply {
+            setImageResource(R.drawable.overlay_bubble)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isSoundEffectsEnabled = false
             contentDescription = context.getString(R.string.overlay_button_description)
             // Invisible, not gone, in streamer mode: it still takes touches.
             alpha = if (streamerMode) 0f else 1f
@@ -439,46 +437,6 @@ class OverlayController(
         icon = view
         iconParams = params
         OverlayNative.setIconPosition(params.x + params.width * 0.5f, params.y + params.height * 0.5f)
-        startTilt()
-    }
-
-    /**
-     * Starts following the way the phone is held, which is what keeps the button out of the holding hand's way.
-     *
-     * The reading is deliberately not required: a phone without an accelerometer, or one whose sensor the system will
-     * not give out, simply leaves the button where it is. Nothing else about the overlay depends on it.
-     */
-    private fun startTilt() {
-        if (tilt != null) {
-            return
-        }
-        val reader = TiltReader(context) { roll, pitch -> onTilt(roll, pitch) }
-        tilt = reader
-        reader.start()
-    }
-
-    /** Moves and turns the button for a roll and a tip of the device. */
-    private fun onTilt(rollDegrees: Float, pitchDegrees: Float) {
-        val view = icon ?: return
-        val params = iconParams ?: return
-        val display = windowManager.maximumWindowMetrics.bounds
-        // The placement decides where the centre goes; where it rests is where the player left it, and never where the
-        // lean last put it — otherwise a button held at an angle would creep across the screen.
-        val pose = BubblePlacement.placementFor(
-            rollDegrees = rollDegrees,
-            pitchDegrees = pitchDegrees,
-            areaWidthPx = display.width().toFloat(),
-            areaHeightPx = display.height().toFloat(),
-            bubbleSizePx = maxOf(params.width, params.height).toFloat(),
-            restX = iconX.toFloat(),
-            restY = iconY.toFloat(),
-        )
-        params.x = (pose.centreX - params.width * 0.5f).toInt()
-        params.y = (pose.centreY - params.height * 0.5f).toInt()
-        update(view, params)
-        // The picture turns inside its window: the window itself stays the size and shape of the picture, so a touch that
-        // lands beside the turned picture reaches the game rather than the button.
-        view.turnTo(pose.rotationDegrees)
     }
 
     /** How much wider than tall the picture is. Falls back to a square if it cannot be read. */
@@ -492,8 +450,6 @@ class OverlayController(
     /** Takes the icon off the screen, keeping where it was. */
     private fun removeIcon() {
         handler.removeCallbacks(holdToStop)
-        tilt?.stop()
-        tilt = null
         icon?.let { removeQuietly(it, "icon") }
         icon = null
         iconParams = null
@@ -520,8 +476,6 @@ class OverlayController(
                 if (moved) {
                     params.x = startX + dx
                     params.y = startY + dy
-                    // Where the player drags it to is where it rests; the lean moves it from there, never back to
-                    // where it used to be.
                     iconX = params.x + params.width / 2
                     iconY = params.y + params.height / 2
                     update(icon, params)
@@ -530,6 +484,7 @@ class OverlayController(
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(holdToStop)
+                if (moved) keepIconOnScreen()
                 if (!moved && !held) {
                     view.performClick()
                 }

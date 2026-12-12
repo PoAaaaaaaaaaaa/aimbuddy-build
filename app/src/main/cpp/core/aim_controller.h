@@ -305,6 +305,7 @@ private:
     struct Candidate {
         int index = -1;
         float metric = 0.0f;
+        float distance = 0.0f;
     };
 
     /// A target that was given up on, and where it was, so that it is not taken up again at once when it is found again.
@@ -348,7 +349,7 @@ private:
     void noteFinger();
 
     /// Feeds the newest box of the target being followed into the filter, and reads the distance and lead from it.
-    void updateFilter(int64_t nowNs, const TrackView& body);
+    void updateFilter(const TrackView& body);
 
     /// Where the target will be when a move made now takes effect, and the band the aim point is chosen for.
     struct Prediction {
@@ -410,8 +411,7 @@ private:
     int humanTargetId_ = -1;     ///< The target the reaction was paid for, so it is paid once per target.
     PidGains activeGains_{};     ///< The gains the PID was last given, eased rather than stepped by the tuner.
     int filteredId_ = -1;        ///< The target filter_ describes, or -1.
-    int64_t filterSeenNs_ = 0;   ///< The capture time of the last detection fed to filter_...
-    int64_t filterStepNs_ = 0;   ///< ...and the instant its state describes.
+    int64_t filterSeenNs_ = 0;   ///< Filter state is always at the last measurement's capture time.
 
     // Snapshots of the tracker, kept as members so a step allocates nothing. Pursuit::body points into them.
     std::array<TrackView, kMaxTracks> nowViews_{};
@@ -420,7 +420,7 @@ private:
     std::atomic<int> lockedId_{-1};
     int64_t lostSinceNs_ = 0;
     int rivalId_ = -1;
-    int64_t rivalSinceNs_ = 0;
+    int64_t rivalSinceNs_ = 0;  ///< Capture time of the first observation with an advantage.
 
     AimTelemetry telemetry_;
 
