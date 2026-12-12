@@ -7,7 +7,7 @@ on:
     paths:
       - 'model/**'
   push:
-    branches: [master]
+    branches: [master, main]
     paths:
       - 'model/**'
 

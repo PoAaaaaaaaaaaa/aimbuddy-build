@@ -10,7 +10,7 @@ name: Build and Release APK
 #  - AimBuddy-v<version>-debug.apk  a debuggable build that installs beside it (com.aimbuddy.debug)
 on:
   push:
-    branches: [master]
+    branches: [master, main]
     paths:
       - 'CHANGELOG.md'
   workflow_dispatch:

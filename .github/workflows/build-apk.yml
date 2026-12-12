@@ -117,7 +117,7 @@ jobs:
       # release workflow's signing: the debug APK is signed with the debug key, which is what a debug build is for,
       # and the release workflow still owns the properly signed ones.
       - name: Publish the debug APK as a rolling prerelease
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/master'
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
