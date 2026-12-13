@@ -33,6 +33,21 @@ object OverlayNative {
     @JvmStatic
     external fun drawFrame(roll: Float, pitch: Float): Boolean
 
+    /** GL-thread wallpaper residency: selected index and whether gallery previews are needed. */
+    @JvmStatic
+    external fun panelImageDemand(): Int
+
+    @JvmStatic
+    external fun setPanelImage(index: Int, texture: Int)
+
+    /** Record a successful EGL swap, not a loop tick or the underlying game's FPS. GL thread. */
+    @JvmStatic
+    external fun frameSubmitted()
+
+    /** Public Android thermal readings. Missing readings are -1 / NaN. Any thread. */
+    @JvmStatic
+    external fun setThermalState(tier: Int, status: Int, batteryC: Float, headroom: Float, displayHz: Float)
+
     @JvmStatic
     external fun panelVisible(): Boolean
 

@@ -12,9 +12,12 @@ for unit in imgui imgui_draw imgui_widgets imgui_tables; do
     ${CXX:-c++} -std=c++17 -O1 -g -DIMGUI_ENABLE_TEST_ENGINE ${CXXFLAGS:-} -I"$cpp" \
         -c "$cpp/imgui/$unit.cpp" -o "$out/objects/$unit.o"
 done
-${CXX:-c++} -std=c++17 -O1 -g -pthread -DIMGUI_ENABLE_TEST_ENGINE ${CXXFLAGS:-} -I"$cpp" \
-    "$here/origin_menu_smoke.cpp" "$cpp/renderer/origin_menu.cpp" \
-    "$cpp/renderer/menu_widgets.cpp" "$cpp/settings/settings_store.cpp" "$out/objects/"*.o \
-    -o "$out/origin_ui_tests"
+for test in origin_menu_smoke thermal_ui_check; do
+    ${CXX:-c++} -std=c++17 -O1 -g -pthread -DIMGUI_ENABLE_TEST_ENGINE ${CXXFLAGS:-} -I"$cpp" \
+        "$here/$test.cpp" "$cpp/renderer/origin_menu.cpp" \
+        "$cpp/renderer/menu_widgets.cpp" "$cpp/settings/settings_store.cpp" "$out/objects/"*.o \
+        -o "$out/$test"
+done
 cd "$project"
-${TEST_RUNNER:-} "$out/origin_ui_tests"
+${TEST_RUNNER:-} "$out/origin_menu_smoke"
+${TEST_RUNNER:-} "$out/thermal_ui_check"

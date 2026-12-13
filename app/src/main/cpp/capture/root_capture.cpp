@@ -1,4 +1,5 @@
 #include "root_capture.h"
+#include "../core/frame_cadence.h"
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -268,7 +269,7 @@ void RootCapture::captureLoop() {
     }
 
     const int64_t periodNs = options_.maxFps > 0.0f ? static_cast<int64_t>(1e9f / options_.maxFps) : 0;
-    int64_t nextNs = 0;
+    FrameAdmission admission(periodNs);
     int64_t loggedAt = 0;
     uint64_t loggedFrames = 0;
     // Where the time goes, so an optimisation can be aimed at the part that costs it. `grab` is everything the
@@ -298,11 +299,8 @@ void RootCapture::captureLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
-        if (periodNs > 0 && captureNs < nextNs) {
-            continue;   // over the frame rate the app asked for
-        }
-        if (periodNs > 0) {
-            nextNs = captureNs + periodNs;
+        if (periodNs > 0 && !admission.accept(captureNs)) {
+            continue;   // fixed-grid cap; do not turn a jittered 120 Hz source into 60 Hz
         }
 
         // The slot was written in place, so publishing is all that is left. The stamp goes in here because the frame

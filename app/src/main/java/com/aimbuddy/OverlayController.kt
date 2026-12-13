@@ -134,6 +134,8 @@ class OverlayController(
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             alpha = passThroughAlpha()
+            // A per-window request only. Never change the player's global display settings.
+            preferredRefreshRate = 120f
             // Draw under a notch or pill on every edge too, so the overlay lines up with the display.
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }

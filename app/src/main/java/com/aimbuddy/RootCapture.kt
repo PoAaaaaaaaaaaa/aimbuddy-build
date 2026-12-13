@@ -189,12 +189,10 @@ class RootCapture(private val context: Context) {
          * not a `fork`. Left at twelve, the number was not a limit on what the phone could do — it was the limit on
          * what this route was allowed to do, and it is why the root route read as "higher ceiling, lower throughput".
          *
-         * Sixty is a cap, not a promise: the helper publishes whatever it can produce and the ring's `dropped`
-         * counter says how much of it the app did not reach. A phone that cannot do sixty simply produces fewer
-         * frames, which costs nothing — the detector takes the newest and the aim loop is built to run on the newest.
-         * The real ceiling is the display's refresh rate, and it is not this app's business to ask for more.
+         * 120 is a cap, not a measurement or a promise. Slower capture hardware supplies
+         * fewer frames; a faster display must not cause unnecessary inference/copy work.
          */
-        const val MAX_CAPTURE_FPS = 60
+        const val MAX_CAPTURE_FPS = 120
 
         /** How long the superuser prompt may take before the player is assumed to have said no. */
         const val ROOT_PROMPT_SECONDS = 20L

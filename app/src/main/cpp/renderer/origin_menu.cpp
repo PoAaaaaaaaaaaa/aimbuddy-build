@@ -92,10 +92,14 @@ Result Home(State& state, Settings& s, const Runtime& r, float u) {
     const float thumbW=std::max(48.0f,std::min(110.0f,(width-4*u)/3.0f));
     const ImVec2 thumb(thumbW,68*u);
     for (int i=0;i<7;++i) {
-        if (state.panelImages[i] != 0) {
+        {
             ImGui::PushID(i);
             const ImVec2 at=ImGui::GetCursorScreenPos();
-            if (ImGui::ImageButton("##wallpaper",ImTextureRef(state.panelImages[i]),thumb)) {
+            char number[8];std::snprintf(number,sizeof(number),"%d",i+1);
+            const bool selected = state.panelImages[i] != 0
+                ? ImGui::ImageButton("##wallpaper",ImTextureRef(state.panelImages[i]),thumb)
+                : ImGui::Button(number,thumb);
+            if (selected) {
                 if (s.panelImage != i) { s.panelImage=i;out.changed=true; }
             }
             const ImU32 rim=s.panelImage==i?IM_COL32(115,224,255,255):IM_COL32(255,255,255,185);
@@ -242,8 +246,30 @@ Result Touch(Settings& s,const Runtime& r) {
 }
 Result Performance(Settings& s,const Runtime& r) {
     Result out;int l=s.language;
+    menu::BeginCard();CardTitle(L(l,"自动温控 · 120 FPS","Thermal control · 120 FPS"));
+    const char* thermalNames[]={L(l,"正常","Normal"),L(l,"精简装饰","Lean visuals"),
+        L(l,"高温精简","Hot / lean visuals"),L(l,"系统保护优先","System protection first")};
+    Metric(L(l,"温控状态","Thermal policy"),thermalNames[std::clamp(r.thermalTier,0,3)]);
+    char thermal[128];
+    if(r.batteryC>=-20 && std::isfinite(r.batteryC) && r.batteryC != -1)
+        std::snprintf(thermal,sizeof(thermal),"%.1f C",r.batteryC);
+    else std::snprintf(thermal,sizeof(thermal),"--");
+    Metric(L(l,"电池温度","Battery temperature"),thermal);
+    if(r.thermalHeadroom>=0 && std::isfinite(r.thermalHeadroom))
+        std::snprintf(thermal,sizeof(thermal),"%.2f / 1.00",r.thermalHeadroom);
+    else std::snprintf(thermal,sizeof(thermal),"--");
+    Metric(L(l,"热压力（1 接近严重）","Thermal pressure (1 = severe)"),thermal);
+    std::snprintf(thermal,sizeof(thermal),"%d / %.1f Hz",r.thermalStatus,r.displayHz);
+    Metric(L(l,"系统热状态 / 屏幕刷新率","System status / display refresh"),thermal);
+    std::snprintf(thermal,sizeof(thermal),"%.1f / 120 Hz",r.renderTickFps);
+    Metric(L(l,"调度 / 目标","Render ticks / target"),thermal);
+    std::snprintf(thermal,sizeof(thermal),"%.2f ms / %.1f%%",r.frameP95Ms,r.latePercent);
+    Metric(L(l,"P95 调度间隔 / 晚帧","P95 tick interval / late ticks"),thermal);
+    menu::Footnote(L(l,"温控只精简绘制装饰，不关闭系统保护、不降低 120 帧目标。严重过热时系统可能降频，无法保证 120 帧。",
+        "Heat policy trims decoration, never system protection or the 120 FPS target. System throttling can still prevent 120 FPS."));
+    menu::EndCard();
     menu::BeginCard();CardTitle(L(l,"实时性能","Live performance"));Metric(L(l,"计算后端","Backend"),r.backend.c_str());
-    char fps[64];std::snprintf(fps,sizeof(fps),"%.1f Hz / %.1f FPS",r.detectionFps,r.renderFps);Metric(L(l,"检测 / 悬浮渲染","Detection / rendering"),fps);
+    char fps[64];std::snprintf(fps,sizeof(fps),"%.1f Hz / %.1f FPS",r.detectionFps,r.renderFps);Metric(L(l,"检测 / EGL 提交","Detection / EGL swaps"),fps);
     Milliseconds(L(l,"结果帧龄","Frame age"),r.frameAgeMs);Milliseconds(L(l,"运行时推理","Runtime inference"),r.inferenceMs);
     Milliseconds(L(l,"采集等待","Capture wait"),r.captureWaitMs);Milliseconds(L(l,"预处理","Preprocessing"),r.preprocessMs);
     Milliseconds(L(l,"输入排队","Input queue"),r.queueMs);Milliseconds(L(l,"结果等待","Result wait"),r.resultWaitMs);
@@ -252,7 +278,7 @@ Result Performance(Settings& s,const Runtime& r) {
     char frames[64];std::snprintf(frames,sizeof(frames),"%llu",r.replacedFrames);Metric(L(l,"替换的采集帧","Replaced captures"),frames);
     if(!r.backendNote.empty())menu::Footnote(r.backendNote.c_str());menu::EndCard();
     menu::BeginCard();CardTitle(L(l,"显示选项","Readout options"));out.changed |= Toggle(L(l,"游戏内显示性能","Show in-game readout"),&s.showPerformance);
-    menu::Footnote(L(l,"这里显示真实流水线统计，不以悬浮窗帧率冒充模型推理速度。","These are pipeline measurements, not UI FPS presented as model speed."));menu::EndCard();return out;
+    menu::Footnote(L(l,"提交率不代表游戏帧率；静止画面复用上一帧。检测、调度和提交分别统计。","EGL swaps are not game FPS. Unchanged frames are reused; detection, ticks and swaps are measured separately."));menu::EndCard();return out;
 }
 Result System(State& state,Settings& s,const Runtime& r) {
     Result out;int l=s.language;
@@ -340,19 +366,23 @@ Result Draw(State& state,Settings& s,const Runtime& r,const ImVec2& viewport,flo
     const ImVec4 bodyTint = rgb(s.overlayDark?0x152337:0xA8D0EF,glass*.24f);
     draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+size.y),
                         ImGui::GetColorU32(bodyTint),22*u);
+    if (r.thermalTier == 0) {
     draw->AddRectFilledMultiColor(ImVec2(pos.x+1*u,pos.y+1*u),ImVec2(pos.x+size.x-1*u,pos.y+size.y-1*u),
         IM_COL32(255,255,255,52),IM_COL32(255,255,255,12),IM_COL32(170,220,255,8),IM_COL32(255,255,255,30));
+    }
     draw->AddRectFilled(pos,ImVec2(pos.x+size.x,pos.y+header),
                         IM_COL32(255,255,255,44),22*u,ImDrawFlags_RoundCornersTop);
     draw->AddRectFilled(pos,ImVec2(pos.x+side,pos.y+size.y),
                         IM_COL32(190,225,255,26),22*u,ImDrawFlags_RoundCornersLeft);
     draw->AddLine(ImVec2(pos.x+side,pos.y+8*u),ImVec2(pos.x+side,pos.y+size.y-8*u),
                   IM_COL32(255,255,255,105));
+    if (r.thermalTier == 0) {
     draw->AddLine(ImVec2(pos.x+22*u,pos.y+1*u),ImVec2(pos.x+size.x-22*u,pos.y+1*u),
                   IM_COL32(255,255,255,190),2*u);
     draw->AddRect(pos,ImVec2(pos.x+size.x,pos.y+size.y),IM_COL32(255,255,255,150),22*u);
     draw->AddRect(ImVec2(pos.x+2*u,pos.y+2*u),ImVec2(pos.x+size.x-2*u,pos.y+size.y-2*u),
                   ImGui::GetColorU32(ImVec4(1,1,1,.24f)),20*u);
+    }
     ImGui::SetCursorScreenPos(ImVec2(pos.x+side+12*u,pos.y+6*u));
     ImGui::InvisibleButton("##move",ImVec2(std::max(1.0f,size.x-side-58*u),header-10*u));
     if(ImGui::IsItemActive()&&!s.overlayLocked&&!s.streamerMode&&ImGui::IsMouseDragging(0)) {

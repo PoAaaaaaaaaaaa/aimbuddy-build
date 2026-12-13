@@ -2,6 +2,7 @@ package com.aimbuddy
 
 import android.content.Context
 import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.opengl.GLES30
 import android.opengl.GLUtils
@@ -16,6 +17,7 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.TextureView
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
 
 /**
  * The overlay's drawing surface: a view in which native code draws the targets and the settings
@@ -134,6 +136,10 @@ private class RenderThread(
 ) : Thread("aimbuddy-overlay-gl") {
 
     private val tasks = ConcurrentLinkedQueue<Runnable>()
+    private val imageDecoder = Executors.newSingleThreadExecutor { r -> Thread(r, "poa-wallpaper-decode") }
+    private val imageLock = Any()
+    private var decodedImage: Pair<Int, Bitmap?>? = null
+    private var imagePending = false // GL thread only, at most one decoded bitmap in flight
 
     @Volatile
     private var quitting = false
@@ -156,25 +162,61 @@ private class RenderThread(
     }
 
     // ImGui blends straight alpha. Decode separately so the ImageView keeps its premultiplied bitmap.
-    private fun uploadPanelImages(textures: IntArray) {
-        val names = arrayOf(
-            "overlay_background.jpg", "panel_image_1.jpg", "panel_image_2.jpg",
-            "panel_image_3.jpg", "panel_image_4.jpg", "panel_image_5.jpg", "panel_image_6.jpg",
-        )
-        for (i in names.indices) {
-            runCatching { uploadPanelImage(textures, i, names[i]) }
-                .onFailure { Log.w(TAG, "Panel wallpaper ${names[i]} unavailable: ${it.message}") }
+    private val panelNames = arrayOf(
+        "overlay_background.jpg", "panel_image_1.jpg", "panel_image_2.jpg",
+        "panel_image_3.jpg", "panel_image_4.jpg", "panel_image_5.jpg", "panel_image_6.jpg",
+    )
+
+    private fun updatePanelImages(textures: IntArray, attempted: BooleanArray) {
+        // Packed native hint: selected index in low byte, gallery requested in bit 8.
+        val demand = OverlayNative.panelImageDemand()
+        val selected = (demand and 0xff).coerceIn(0, panelNames.lastIndex)
+        val gallery = demand and 0x100 != 0
+        for (i in textures.indices) {
+            if (i != selected && !gallery && textures[i] != 0) {
+                GLES30.glDeleteTextures(1, textures, i)
+                textures[i] = 0
+                attempted[i] = false
+                OverlayNative.setPanelImage(i, 0)
+            }
+        }
+        val decoded = synchronized(imageLock) { decodedImage.also { decodedImage = null } }
+        if (decoded != null) {
+            imagePending = false
+            val (index, bitmap) = decoded
+            if (index == selected || gallery) {
+                if (bitmap != null) {
+                    runCatching { uploadPanelImage(textures, index, bitmap) }
+                        .onFailure { Log.w(TAG, "Wallpaper upload failed: ${it.message}") }
+                    OverlayNative.setPanelImage(index, textures[index])
+                }
+            } else {
+                bitmap?.recycle()
+                attempted[index] = false
+            }
+        }
+        if (imagePending) return
+        val index = if (!attempted[selected]) selected else
+            if (gallery) attempted.indexOfFirst { !it } else -1
+        if (index < 0) return
+        attempted[index] = true
+        imagePending = true
+        imageDecoder.execute {
+            val bitmap = decodePanelImage(panelNames[index])
+            synchronized(imageLock) {
+                if (quitting) bitmap?.recycle() else decodedImage = index to bitmap
+            }
         }
     }
 
-    private fun uploadPanelImage(textures: IntArray, index: Int, name: String) {
-        if (index < 0 || index >= textures.size) return
-        val bitmap = runCatching {
+    private fun decodePanelImage(name: String): Bitmap? = runCatching {
             resources.assets.open("panel_gallery/$name").use { stream ->
                 BitmapFactory.decodeStream(stream, null,
                     BitmapFactory.Options().apply { inPremultiplied = false; inScaled = false })
             }
-        }.getOrNull() ?: return
+        }.getOrNull()
+
+    private fun uploadPanelImage(textures: IntArray, index: Int, bitmap: Bitmap) {
         val target = GLES30.GL_TEXTURE_2D
         try {
             GLES30.glGenTextures(1, textures, index)
@@ -191,25 +233,45 @@ private class RenderThread(
 
     private fun render() {
         val panelTextures = IntArray(7)
+        val attempted = BooleanArray(7)
+        var imageCheckAt = 0L
         var egl: EglSession? = null
         try {
             egl = EglSession(texture)
-            uploadPanelImages(panelTextures)
+            // Decode the initial wallpaper before the frame clock starts. Later decodes
+            // run off-thread, never as a JPEG decode in the 8.33 ms drawing budget.
+            val initial = (OverlayNative.panelImageDemand() and 0xff).coerceIn(0, 6)
+            attempted[initial] = true
+            decodePanelImage(panelNames[initial])?.let { uploadPanelImage(panelTextures, initial, it) }
             OverlayNative.attach(resources.assets, width, height, resources.displayMetrics.density,
                 IntArray(panelTextures.size) { panelTextures[it] })
             while (!quitting) {
                 while (true) {
                     (tasks.poll() ?: break).run()
                 }
+                val now = System.nanoTime()
+                if (now >= imageCheckAt) {
+                    updatePanelImages(panelTextures, attempted)
+                    imageCheckAt = now + 250_000_000L
+                }
                 val pose = tilt.angles
-                if (OverlayNative.drawFrame(pose.roll, pose.pitch) && !egl.swap()) {
-                    Log.i(TAG, "The surface is gone; the renderer stops")
-                    break
+                if (OverlayNative.drawFrame(pose.roll, pose.pitch)) {
+                    if (!egl.swap()) {
+                        Log.i(TAG, "The surface is gone; the renderer stops")
+                        break
+                    }
+                    OverlayNative.frameSubmitted()
                 }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "The overlay's renderer stopped: ${e.message}", e)
         } finally {
+            synchronized(imageLock) {
+                quitting = true
+                decodedImage?.second?.recycle()
+                decodedImage = null
+            }
+            imageDecoder.shutdownNow()
             // Native objects belong to the OpenGL context, so they are freed before it is.
             runCatching { OverlayNative.detach() }
             if (panelTextures.any { it != 0 }) GLES30.glDeleteTextures(panelTextures.size, panelTextures, 0)

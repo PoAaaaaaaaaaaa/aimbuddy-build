@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <string>
@@ -30,7 +31,8 @@ origin::Result frame(float x=-100,float y=-100,int mouse=-1) {
     auto& io=ImGui::GetIO();io.DeltaTime=1.f/60;
     if(mouse>=0) {io.AddMousePosEvent(x,y);io.AddMouseButtonEvent(0,mouse==1);}
     ImGui::NewFrame();
-    auto result=origin::Draw(state,settings,runtime,io.DisplaySize,density,ImVec2(15,15),scroll);
+    const float scale=std::clamp(std::max(origin::WindowSize(io.DisplaySize,density,settings.overlayScale).x/650.0f,density*.85f),.7f,3.0f);
+    auto result=origin::Draw(state,settings,runtime,io.DisplaySize,density,ImVec2(15,15),scale,scroll);
     ImGui::Render();
     return result;
 }
@@ -67,6 +69,8 @@ int main(){
     density=1.0f;
     io.DisplaySize=ImVec2(1000,800);state.page=origin::Page::Home;settings.language=0;frame();frame();
     auto r=click("Enable assist");CHECK(settings.assistEnabled);CHECK(r.changed);
+    // The wallpaper gallery precedes quick actions; scroll them into the child clip.
+    scroll=200;frame();frame();
     r=click("Models & import");CHECK(r.action==origin::Action::OpenModels);
     r=click("Save settings");CHECK(r.action==origin::Action::Save);
     state.page=origin::Page::Visuals;frame();frame();r=click("Target boxes");CHECK(!settings.showBoxes);CHECK(r.changed);

@@ -45,6 +45,7 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
     private val worker = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "aimbuddy-assist-start") }
 
     private var capture: CaptureSession? = null
+    private var thermalMonitor: ThermalMonitor? = null
 
     /** The root capture route, when it is the one feeding the pipeline instead of [capture]. */
     private var rootCapture: RootCapture? = null
@@ -381,6 +382,11 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
             throw IllegalStateException("The detector would not start")
         }
 
+        thermalMonitor = ThermalMonitor(this) { sample ->
+            val displayHz = runCatching { realDisplay().refreshRate }.getOrDefault(0f)
+            OverlayNative.setThermalState(sample.tier.ordinal, sample.status, sample.batteryC,
+                sample.headroom, displayHz)
+        }.also { it.start() }
         OverlayNative.setRuntimeInfo(activeModelTitle, if (rootRouteInUse) "Root" else "MediaProjection")
         val controller = OverlayController(this) { mainHandler.post { shutdown() } }
         overlay = controller
@@ -575,6 +581,8 @@ class AssistService : Service(), NativeBridge.StreamerModeListener, NativeBridge
             return
         }
         running = false
+        guarded("thermal monitor") { thermalMonitor?.stop() }
+        thermalMonitor = null
         mainHandler.removeCallbacks(touchWatch)
         AssistState.set(AssistState.Phase.STOPPING)
 

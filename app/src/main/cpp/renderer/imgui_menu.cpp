@@ -28,6 +28,7 @@
 #include "app_state.h"
 #include "core/drag_scroller.h"
 #include "core/fingerprint.h"
+#include "core/frame_cadence.h"
 #include "core/panel_pose.h"
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_opengl3.h"
@@ -53,9 +54,8 @@ namespace {
 // two refreshes later, so targets are projected that far to land on the right spot.
 constexpr int64_t kDisplayLeadNs = 20'000'000;
 
-// Overlay frame caps. The menu may render faster for smoother slider feedback.
-constexpr int kBaseFpsCap = 60;
-constexpr int kMenuFpsCap = 90;
+// One 120 Hz target for both the menu and active game overlay. Heat policy never
+// lowers this; expired slots are skipped instead of a CPU-heavy catch-up loop.
 
 // How long the draw thread waits before looking again for an ImGui that is not yet attached.
 constexpr int kNotReadyWaitMs = 16;
@@ -115,6 +115,16 @@ void resetPanelPose() {
 bool g_streamerModeApplied = false;
 std::chrono::steady_clock::time_point g_lastTick{};
 float g_measuredFps = 0.0f;
+aimbuddy::FrameDeadline g_frameDeadline;
+aimbuddy::FrameCadence g_loopCadence, g_submitCadence;
+aimbuddy::FrameCadence::Stats g_loopStats, g_submitStats;
+int64_t g_statsAtNs = 0;
+struct ThermalReading {
+    int tier = 0, status = -1;
+    float batteryC = -1.0f, headroom = -1.0f, displayHz = 0.0f;
+};
+std::mutex g_thermalMutex;
+ThermalReading g_thermalReading, g_frameThermal;
 aimbuddy::origin::State g_originState;
 bool g_saveRequested = false;
 std::mutex g_runtimeLabelsMutex;
@@ -289,7 +299,11 @@ constexpr float kReadoutPaddingEm = 0.3f;
 /// and which processor runs the network, in a small label at the top right.
 void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     const aimbuddy::DetectionPipeline::Stats stats = aimbuddy::pipeline().stats();
-    char text[96];
+    // Stable 4 Hz text avoids making an otherwise unchanged overlay swap at 120 Hz.
+    static char text[160]{};
+    static double refreshedAt = -1.0;
+    if (refreshedAt < 0.0 || ImGui::GetTime() - refreshedAt >= .25) {
+    refreshedAt = ImGui::GetTime();
     const bool gpu = std::strncmp(stats.backend, "GPU", 3) == 0;
     const bool colour = std::strcmp(stats.backend, "Colour") == 0;
     const bool npu = std::strncmp(stats.backend, "NPU", 3) == 0;
@@ -306,6 +320,9 @@ void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     } else {
         std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
                       compute);
+    }
+    const size_t used = std::strlen(text);
+    std::snprintf(text + used, sizeof(text) - used, "  UI %.0f/120  T%d", g_submitStats.fps, g_frameThermal.tier);
     }
     ImFont* font = ImGui::GetFont();
     const float size = ImGui::GetFontSize();
@@ -485,6 +502,7 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
     // The guides (crosshair, detection square, reach circle) are for setting up. While playing they
     // would sit on top of the game and inside the picture the detector reads, so they only show while
     // the menu or the touch area editor is open.
+    const int guideSegments = g_frameThermal.tier > 0 ? 32 : 64;
     const bool showGuides = g_menuVisible.load(std::memory_order_relaxed) || g_zoneEditing.load(std::memory_order_relaxed) ||
                             g_picking.load(std::memory_order_relaxed);
     if (showGuides) {
@@ -558,7 +576,7 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
     }
     if (settings.showAimReach || showGuides) {
         list->AddCircle(crosshair, settings.aimFovRadius,
-                        clearOfTarget(settings.assistEnabled ? kAimFovColor : kAimFovIdleColor, settings), 64, kFovLineWidth);
+                        clearOfTarget(settings.assistEnabled ? kAimFovColor : kAimFovIdleColor, settings), guideSegments, kFovLineWidth);
     }
 
     // Where the assist's finger rests, so the player can keep their own thumb away from it. The
@@ -567,8 +585,8 @@ void drawGameOverlay(const Settings& settings, const ImVec2& origin, int* bodyCo
         const aimbuddy::TouchArea area = settings.touchAreaOn(displayWidth, displayHeight);
         const ImVec2 anchor(area.centerX - origin.x, area.centerY - origin.y);
         const int alpha = static_cast<int>(255.0f * settings.anchorOpacity);
-        list->AddCircleFilled(anchor, area.radiusPx, IM_COL32(120, 200, 255, alpha / 4), 64);
-        list->AddCircle(anchor, area.radiusPx, IM_COL32(120, 200, 255, alpha), 64, 2.0f);
+        list->AddCircleFilled(anchor, area.radiusPx, IM_COL32(120, 200, 255, alpha / 4), guideSegments);
+        list->AddCircle(anchor, area.radiusPx, IM_COL32(120, 200, 255, alpha), guideSegments, 2.0f);
     }
 
     if (settings.showCount && bodies > 0) {
@@ -1033,7 +1051,12 @@ bool drawMenu(Settings& settings, int bodyCount) {
     namespace ui = aimbuddy::origin;
     const ImVec2 viewport = ImGui::GetIO().DisplaySize;
     const ImVec2 size=ui::WindowSize(viewport,g_dp,settings.overlayScale);
-    ui::Runtime state;
+    // Telemetry is a 4 Hz snapshot, not a reason to rebuild changing labels and
+    // submit identical-looking panels 120 times a second. Input/tilt still run at 120 Hz.
+    static ui::Runtime state;
+    static double sampledAt = -1.0;
+    if (sampledAt < 0 || ImGui::GetTime() - sampledAt >= .25 || !g_menuWasVisible) {
+    sampledAt = ImGui::GetTime();
     const auto stats=aimbuddy::pipeline().stats();
     const auto touch=aimbuddy::aimLoop().stats();
     state.running=aimbuddy::pipeline().isRunning();
@@ -1044,7 +1067,15 @@ bool drawMenu(Settings& settings, int bodyCount) {
     state.targets=bodyCount;
     state.inputSize=aimbuddy::pipeline().modelInputSize();
     state.classes=aimbuddy::pipeline().profile().declaredClassCount;
-    state.renderFps=g_measuredFps;
+    state.renderFps=g_submitStats.fps;
+    state.renderTickFps=g_measuredFps;
+    state.frameP95Ms=g_loopStats.p95Ms;
+    state.latePercent=g_loopStats.latePercent;
+    state.thermalTier=g_frameThermal.tier;
+    state.thermalStatus=g_frameThermal.status;
+    state.batteryC=g_frameThermal.batteryC;
+    state.thermalHeadroom=g_frameThermal.headroom;
+    state.displayHz=g_frameThermal.displayHz;
     state.detectionFps=stats.detectionsPerSecond;
     state.frameAgeMs=stats.frameAgeMs;
     state.inferenceMs=stats.inferenceMs;
@@ -1065,6 +1096,7 @@ bool drawMenu(Settings& settings, int bodyCount) {
         std::lock_guard<std::mutex> lock(g_runtimeLabelsMutex);
         state.modelName=g_modelName;
         state.captureRoute=g_captureRoute;
+    }
     }
     const float scale=std::clamp(std::max(size.x/650.0f,g_dp*.85f),.7f,3.0f);
     const ui::Result result=ui::Draw(g_originState,settings,state,viewport,g_dp,menuPositionFor(size,viewport),scale,g_pendingScrollPx);
@@ -1130,22 +1162,25 @@ bool hasTextureWork(const ImDrawData* frame) {
 
 /// Keeps the overlay from drawing faster than needed, and measures how fast it does draw. Returns the seconds since the previous frame.
 float limitFrameRate() {
-    const int cap = g_menuVisible.load(std::memory_order_relaxed) ? kMenuFpsCap : kBaseFpsCap;
-    const auto minFrameTime = std::chrono::nanoseconds(1'000'000'000LL / cap);
-    if (g_lastTick.time_since_epoch().count() != 0) {
-        const auto elapsed = std::chrono::steady_clock::now() - g_lastTick;
-        if (elapsed < minFrameTime) {
-            std::this_thread::sleep_for(minFrameTime - elapsed);
-        }
+    using Clock = std::chrono::steady_clock;
+    const auto before = Clock::now();
+    const int64_t beforeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(before.time_since_epoch()).count();
+    const auto deadline = Clock::time_point(std::chrono::nanoseconds(g_frameDeadline.take(beforeNs)));
+    std::this_thread::sleep_until(deadline); // No spin waiting, no frequency/thermal override.
+    const auto now = Clock::now();
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    g_loopCadence.record(nowNs);
+    if (g_statsAtNs == 0 || nowNs - g_statsAtNs >= 250'000'000) {
+        g_loopStats = g_loopCadence.stats(nowNs);
+        g_submitStats = g_submitCadence.stats(nowNs);
+        g_measuredFps = g_loopStats.fps;
+        g_statsAtNs = nowNs;
     }
-    const auto now = std::chrono::steady_clock::now();
-    float deltaSeconds = 1.0f / kBaseFpsCap;
+    float deltaSeconds = 1.0f / aimbuddy::kSustainedFps;
     if (g_lastTick.time_since_epoch().count() != 0) {
         const float seconds = std::chrono::duration<float>(now - g_lastTick).count();
         if (seconds > 0.0f && seconds <= 0.25f) {
             deltaSeconds = seconds;
-            const float instant = 1.0f / seconds;
-            g_measuredFps = g_measuredFps > 0.0f ? g_measuredFps * 0.9f + instant * 0.1f : instant;
         }
     }
     g_lastTick = now;
@@ -1195,6 +1230,10 @@ Java_com_aimbuddy_OverlayNative_attach(JNIEnv* env, jclass /* clazz */, jobject 
     aimbuddy::i18n::SetLanguage(aimbuddy::settingsStore().get().language);
     g_streamerModeApplied = false;   // a new window starts unsecured; the next frame tells Kotlin if it should not be
     g_lastTick = {};
+    g_frameDeadline.reset();
+    g_loopCadence.reset(); g_submitCadence.reset();
+    g_loopStats = {}; g_submitStats = {};
+    g_statsAtNs = 0; g_measuredFps = 0;
     g_hasDrawn = false;              // a new surface shows nothing yet
 
     if (g_backendReady) {
@@ -1243,6 +1282,10 @@ Java_com_aimbuddy_OverlayNative_drawFrame(JNIEnv* /* env */, jclass /* clazz */,
     }
     try {
         const float deltaSeconds = limitFrameRate();
+        {
+            std::lock_guard<std::mutex> lock(g_thermalMutex);
+            g_frameThermal = g_thermalReading;
+        }
         g_frameCount.fetch_add(1, std::memory_order_relaxed);
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -1465,4 +1508,44 @@ Java_com_aimbuddy_OverlayNative_setRuntimeInfo(JNIEnv* env,jclass,jstring model,
     };
     std::lock_guard<std::mutex> lock(g_runtimeLabelsMutex);
     g_modelName=read(model);g_captureRoute=read(capture);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aimbuddy_OverlayNative_frameSubmitted(JNIEnv*, jclass) {
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    g_submitCadence.record(now);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aimbuddy_OverlayNative_setThermalState(JNIEnv*, jclass, jint tier, jint status,
+                                              jfloat battery, jfloat headroom, jfloat displayHz) {
+    ThermalReading reading;
+    reading.tier = std::clamp(static_cast<int>(tier), 0, 3);
+    reading.status = status >= 0 && status <= 6 ? status : -1;
+    reading.batteryC = std::isfinite(battery) && battery >= -20 && battery <= 80 ? battery : -1;
+    reading.headroom = std::isfinite(headroom) && headroom >= 0 ? headroom : -1;
+    reading.displayHz = std::isfinite(displayHz) && displayHz > 0 ? displayHz : 0;
+    std::lock_guard<std::mutex> lock(g_thermalMutex);
+    g_thermalReading = reading;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_aimbuddy_OverlayNative_panelImageDemand(JNIEnv*, jclass) {
+    const int selected = std::clamp(aimbuddy::settingsStore().get().panelImage, 0, 6);
+    int tier;
+    { std::lock_guard<std::mutex> lock(g_thermalMutex); tier = g_thermalReading.tier; }
+    const bool gallery = g_menuVisible.load(std::memory_order_relaxed) &&
+        g_originState.page == aimbuddy::origin::Page::Home && tier == 0;
+    return selected | (gallery ? 0x100 : 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_aimbuddy_OverlayNative_setPanelImage(JNIEnv*, jclass, jint index, jint texture) {
+    if (index >= 0 && index < 7) {
+        g_originState.panelImages[index] = static_cast<uint32_t>(texture);
+        // GL may reuse a deleted texture name. A matching draw fingerprint must not
+        // suppress the first frame containing new pixels under that same name.
+        g_hasDrawn = false;
+    }
 }

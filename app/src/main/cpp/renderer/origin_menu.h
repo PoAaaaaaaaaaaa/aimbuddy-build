@@ -25,7 +25,15 @@ struct Runtime {
     int targets = 0;
     int inputSize = 0;
     int classes = 0;
-    float renderFps = 0.0f;
+    float renderFps = 0.0f;             // Successful EGL swaps, not game FPS.
+    float renderTickFps = 0.0f;
+    float frameP95Ms = 0.0f;
+    float latePercent = 0.0f;
+    int thermalTier = 0;
+    int thermalStatus = -1;
+    float batteryC = -1.0f;
+    float thermalHeadroom = -1.0f;
+    float displayHz = 0.0f;
     float detectionFps = 0.0f;
     float frameAgeMs = 0.0f;
     float inferenceMs = 0.0f;
