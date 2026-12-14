@@ -63,3 +63,40 @@ TEST(thermal_metrics_do_not_present_a_target_fps_as_a_measurement) {
     CHECK_NEAR(stats.p95Ms, 16.666667, .001);
     CHECK_NEAR(stats.latePercent, 100, .001);
 }
+
+TEST(detection_clock_holds_120_under_jitter_and_faster_input) {
+    for (int hz : {120, 144, 165, 240}) {
+        DetectionClock clock;
+        int64_t first = 1'000'000'000, start = 0;
+        int launches = 0;
+        for (int i=0; i<10*hz; ++i) {
+            const int64_t arrival = first + i*1'000'000'000LL/hz + (i%4)*400'000;
+            if (i+1 < 10*hz && first + (i+1)*1'000'000'000LL/hz + ((i+1)%4)*400'000 <= clock.dueNs()) continue;
+            start = std::max(arrival, clock.dueNs());
+            clock.started(start);
+            ++launches;
+        }
+        CHECK(launches >= 1200 && launches <= 1201);
+        CHECK_NEAR((launches-1)*1e9 / (start-first),120,.04);
+    }
+}
+TEST(detection_clock_does_not_add_sleep_to_an_over_budget_network) {
+    DetectionClock clock;
+    int64_t now = 1'000'000'000;
+    for(int i=0;i<1000;++i) {
+        CHECK(clock.dueNs() <= now);
+        clock.started(now);
+        now += 11'000'000;
+    }
+    now += 400'000'000;
+    clock.started(now);
+    CHECK(clock.dueNs() == now + kSustainedFrameNs);
+}
+TEST(detection_completed_rate_does_not_average_reciprocals) {
+    FrameCadence results;
+    const int64_t at = 1'000'000'000;
+    for(int i=0;i<=120;++i) results.record(at + i*kSustainedFrameNs + (i%2)*3'000'000);
+    const auto sample=results.stats(at+120*kSustainedFrameNs);
+    CHECK_NEAR(sample.fps,120,.01);
+    CHECK_NEAR(sample.p95Ms,11.3333,.001);
+}

@@ -30,7 +30,6 @@ class CaptureSession(
     private var reader: ImageReader? = null
     private var display: VirtualDisplay? = null
     private var stopped = false
-    private val admission = CaptureAdmission()
 
     /** Size of the images produced now. */
     var imageSize: Pair<Int, Int> = 0 to 0
@@ -113,8 +112,7 @@ class CaptureSession(
     /** A reader of the given size whose frames go to the native detector as they arrive. */
     private fun createReader(width: Int, height: Int): ImageReader =
         ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, MAX_IMAGES).apply {
-            // A hint to the producer, not a global refresh-rate override. Admission below
-            // still caps CPU copies if the compositor keeps producing at 144/165 Hz.
+            // Only a producer hint. The detection worker, not callback jitter, schedules inference.
             runCatching { surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
             setOnImageAvailableListener({ source -> handleFrame(source) }, handler)
         }
@@ -124,7 +122,6 @@ class CaptureSession(
         try {
             val image = source.acquireLatestImage() ?: return
             try {
-                if (!admission.accept(System.nanoTime())) return
                 // Native code copies the detector's region before returning, so the buffer
                 // can be handed straight back to the compositor afterwards.
                 val buffer = image.hardwareBuffer

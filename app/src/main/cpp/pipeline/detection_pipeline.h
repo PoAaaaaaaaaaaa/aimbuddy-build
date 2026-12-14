@@ -14,6 +14,7 @@
 
 #include "../capture/roi_capture.h"
 #include "../core/camera_motion.h"
+#include "../core/frame_cadence.h"
 #include "../core/short_tracker.h"
 #include "../core/colour_blobs.h"
 #include "../core/detection_batch.h"
@@ -66,6 +67,7 @@ public:
         float inferenceMs = 0.0f;           ///< Runtime inference only, including runtime input/output handoff.
         float frameAgeMs = 0.0f;            ///< From the frame being on screen to its result being ready.
         float detectionsPerSecond = 0.0f;
+        float detectionP95Ms = 0.0f;  ///< Interval between completed batches, not model latency.
         float captureWaitMs = 0.0f;
         float preprocessMs = 0.0f;
         float queueMs = 0.0f;
@@ -364,6 +366,9 @@ private:
     std::atomic<float> decodeMs_{0.0f};
     std::atomic<float> trackingMs_{0.0f};
     std::atomic<float> observerMs_{0.0f};
+    FrameCadence completions_;  // Written and sampled on the CPU worker only.
+    int64_t nextSampleNs_ = 0;
+    std::atomic<float> detectionP95Ms_{0.0f};
     std::atomic<float> detectionsPerSecond_{0.0f};
     std::atomic<const char*> backend_{""};
     /// Why the detector is on its slower processor, when it is; set beside `backend_` and never freed.

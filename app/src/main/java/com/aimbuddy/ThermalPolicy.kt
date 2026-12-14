@@ -41,17 +41,3 @@ internal class ThermalPolicy {
         return tier
     }
 }
-
-/** Limit copies to 120 Hz without turning slightly early 120 Hz frames into a 60 Hz stream. */
-internal class CaptureAdmission {
-    private var nextNs = 0L
-    private var lastNs = 0L
-    fun accept(nowNs: Long): Boolean {
-        if (nowNs <= 0 || (lastNs != 0L && nowNs <= lastNs)) return false
-        if (nextNs != 0L && nowNs + PERIOD_NS / 16 < nextNs) return false
-        nextNs = if (nextNs == 0L || nowNs - nextNs > PERIOD_NS) nowNs + PERIOD_NS else nextNs + PERIOD_NS
-        lastNs = nowNs
-        return true
-    }
-    companion object { const val PERIOD_NS = 1_000_000_000L / 120 }
-}

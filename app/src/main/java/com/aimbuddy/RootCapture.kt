@@ -95,8 +95,7 @@ class RootCapture(private val context: Context) {
             add(modelInputPx.toString())
             add("--zone-radius")
             add(zoneRadiusPx.roundToInt().toString())
-            add("--max-fps")
-            add(MAX_CAPTURE_FPS.toString())
+            // Publish every available frame; the shared detection worker owns the 120 Hz target.
             if (BuildConfig.DEBUG) add("--verbose")
         }
 
@@ -179,20 +178,6 @@ class RootCapture(private val context: Context) {
 
         /** The largest square the helper may choose, as a multiple of the model input; matches kMaxRoiToModelRatio. */
         const val MAX_SQUARE_PER_MODEL = 1.75f
-
-        /**
-         * The most frames a second the helper reads the display.
-         *
-         * This used to be 12, on the reasoning that `screencap` costs a process per frame and twelve is about what a
-         * phone sustains through that. That reasoning no longer applies: the helper streams through
-         * `screenrecord --raw-frames` and starts no process per frame, so the ceiling is the compositor and the read,
-         * not a `fork`. Left at twelve, the number was not a limit on what the phone could do — it was the limit on
-         * what this route was allowed to do, and it is why the root route read as "higher ceiling, lower throughput".
-         *
-         * 120 is a cap, not a measurement or a promise. Slower capture hardware supplies
-         * fewer frames; a faster display must not cause unnecessary inference/copy work.
-         */
-        const val MAX_CAPTURE_FPS = 120
 
         /** How long the superuser prompt may take before the player is assumed to have said no. */
         const val ROOT_PROMPT_SECONDS = 20L

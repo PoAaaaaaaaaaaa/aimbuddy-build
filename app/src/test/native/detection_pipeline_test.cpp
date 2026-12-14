@@ -300,3 +300,35 @@ TEST(pipeline_picture_tracker_rebases_when_a_new_detection_replaces_the_box) {
     CHECK_NEAR(after.centerX, before.centerX, 1e-5);
     CHECK_NEAR(after.centerY, before.centerY, 1e-5);
 }
+
+TEST(pipeline_detection_ignores_duplicate_stamp_and_flushes_last_early_frame) {
+    Fixture f; f.pipeline.start();
+    const auto first = nowNs(); f.feed(first);
+    CHECK(eventually([&]{return f.count()==1;}));
+    f.feed(first);
+    std::this_thread::sleep_for(25ms);
+    CHECK(f.count()==1);
+    const auto second=nowNs(); f.feed(second);
+    CHECK(eventually([&]{return f.count()==2;}));
+    const auto last=nowNs(); f.feed(last);
+    CHECK(eventually([&]{return f.last()==last;}));
+    CHECK(f.count()==3);
+    CHECK(f.state.infers==3);
+}
+TEST(pipeline_detection_fast_input_is_scheduled_not_replayed) {
+    Fixture f; f.pipeline.start();
+    const auto start=std::chrono::steady_clock::now();
+    int64_t stamp=0;
+    for (int i=0;i<120;++i) {
+        std::this_thread::sleep_until(start+std::chrono::microseconds(i*4167));
+        stamp=nowNs(); f.feed(stamp);
+    }
+    CHECK(eventually([&]{return f.last()==stamp;}));
+    const int n=f.count();
+    CHECK(n>1 && n<=1+(nowNs()-std::chrono::duration_cast<std::chrono::nanoseconds>(start.time_since_epoch()).count())/kSustainedFrameNs);
+    CHECK(f.pipeline.stats().detectionsPerSecond>0);
+    CHECK(f.pipeline.stats().detectionP95Ms>0);
+    std::this_thread::sleep_for(20ms);
+    CHECK(f.count()==n);
+    CHECK(!f.state.wrongThread && !f.state.overlapError);
+}

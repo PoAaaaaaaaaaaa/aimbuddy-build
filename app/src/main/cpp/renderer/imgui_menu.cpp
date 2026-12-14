@@ -314,11 +314,11 @@ void drawPerformanceReadout(ImDrawList* list, const ImVec2& windowSize) {
     // and that is how three rounds of work went into the wrong half.
     const float grabMs = aimbuddy::rootCaptureGrabMs();
     if (grabMs > 0.0f) {
-        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s  grab %.0f", stats.detectionsPerSecond,
+        std::snprintf(text, sizeof(text), "DET %.1f/120  %.0f ms  %s  grab %.0f", stats.detectionsPerSecond,
                       stats.frameAgeMs, compute,
                       grabMs);
     } else {
-        std::snprintf(text, sizeof(text), "%.0f/s  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
+        std::snprintf(text, sizeof(text), "DET %.1f/120  %.0f ms  %s", stats.detectionsPerSecond, stats.frameAgeMs,
                       compute);
     }
     const size_t used = std::strlen(text);
@@ -1077,6 +1077,7 @@ bool drawMenu(Settings& settings, int bodyCount) {
     state.thermalHeadroom=g_frameThermal.headroom;
     state.displayHz=g_frameThermal.displayHz;
     state.detectionFps=stats.detectionsPerSecond;
+    state.detectionP95Ms=stats.detectionP95Ms;
     state.frameAgeMs=stats.frameAgeMs;
     state.inferenceMs=stats.inferenceMs;
     state.captureWaitMs=stats.captureWaitMs;

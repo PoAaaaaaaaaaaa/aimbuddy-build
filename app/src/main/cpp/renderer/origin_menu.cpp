@@ -122,7 +122,7 @@ Result Home(State& state, Settings& s, const Runtime& r, float u) {
     Metric(L(l,"检测状态","Detection"),r.running?L(l,"运行中","Running","Работает"):L(l,"未运行","Stopped","Остановлено"));
     Metric(L(l,"当前模型","Model"),r.colourDetection?L(l,"颜色检测","Colour detector"):r.modelName.c_str());
     Metric(L(l,"计算后端","Backend"),r.backend.c_str());
-    char text[96];std::snprintf(text,sizeof(text),"%d / %.1f Hz",r.targets,r.detectionFps);Metric(L(l,"目标 / 检测率","Targets / rate"),text);
+    char text[96];std::snprintf(text,sizeof(text),"%d / %.1f Hz (120)",r.targets,r.detectionFps);Metric(L(l,"目标 / 检测率","Targets / rate"),text);
     Milliseconds(L(l,"结果帧龄","Frame age"),r.frameAgeMs);
     Metric(L(l,"触控连接","Touch helper"),r.touchStatus.c_str());
     menu::EndCard();
@@ -269,7 +269,9 @@ Result Performance(Settings& s,const Runtime& r) {
         "Heat policy trims decoration, never system protection or the 120 FPS target. System throttling can still prevent 120 FPS."));
     menu::EndCard();
     menu::BeginCard();CardTitle(L(l,"实时性能","Live performance"));Metric(L(l,"计算后端","Backend"),r.backend.c_str());
-    char fps[64];std::snprintf(fps,sizeof(fps),"%.1f Hz / %.1f FPS",r.detectionFps,r.renderFps);Metric(L(l,"检测 / EGL 提交","Detection / EGL swaps"),fps);
+    char fps[64];std::snprintf(fps,sizeof(fps),"%.1f / 120 Hz",r.detectionFps);Metric(L(l,"检测率 / 目标","Detection / target"),fps);
+    Milliseconds(L(l,"P95 检测间隔","P95 result interval"),r.detectionP95Ms);
+    std::snprintf(fps,sizeof(fps),"%.1f FPS",r.renderFps);Metric(L(l,"EGL 提交","EGL swaps"),fps);
     Milliseconds(L(l,"结果帧龄","Frame age"),r.frameAgeMs);Milliseconds(L(l,"运行时推理","Runtime inference"),r.inferenceMs);
     Milliseconds(L(l,"采集等待","Capture wait"),r.captureWaitMs);Milliseconds(L(l,"预处理","Preprocessing"),r.preprocessMs);
     Milliseconds(L(l,"输入排队","Input queue"),r.queueMs);Milliseconds(L(l,"结果等待","Result wait"),r.resultWaitMs);

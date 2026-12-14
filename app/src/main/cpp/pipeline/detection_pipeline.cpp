@@ -135,6 +135,9 @@ void DetectionPipeline::start() {
     lastLogNs_ = 0;
     inferenceMs_.store(0.0f);
     frameAgeMs_.store(0.0f);
+    completions_.reset();
+    nextSampleNs_ = 0;
+    detectionP95Ms_.store(0.0f);
     detectionsPerSecond_.store(0.0f);
     captureWaitMs_.store(0.0f);
     preprocessMs_.store(0.0f);
@@ -167,6 +170,12 @@ void DetectionPipeline::stop() {
     // Only run() owns inferenceWorker_. First wake the CPU worker; it stops touching detector
     // storage before requesting inference-thread cleanup. Otherwise stop could destroy a GPU
     // delegate while prepare() or decode() is still accessing its engine on the CPU worker.
+    {
+        // Pair with both the idle and deadline waits, including a stop between
+        // testing their predicate and actually sleeping.
+        std::lock_guard<std::mutex> lock(stageMutex_);
+        ++workGeneration_;
+    }
     stageDone_.notify_all();
     if (worker_.joinable()) {
         worker_.join();
@@ -575,14 +584,20 @@ void DetectionPipeline::recordStats(const DetectionBatch& batch, int64_t finishe
     const float ageMs = milliseconds(finishedNs - batch.captureNs);
     frameAgeMs_.store(smooth(frameAgeMs_.load(std::memory_order_relaxed), ageMs), std::memory_order_relaxed);
     const int64_t previousNs = lastBatchNs_.load(std::memory_order_relaxed);
-    if (previousNs > 0 && finishedNs > previousNs) {
-        if (finishedNs - previousNs > kIdleAfterNs) {
-            detectionsPerSecond_.store(0.0f, std::memory_order_relaxed);   // the rate over a pause says nothing about now
-        } else {
-            const float perSecond = 1e9f / static_cast<float>(finishedNs - previousNs);
-            detectionsPerSecond_.store(smooth(detectionsPerSecond_.load(std::memory_order_relaxed), perSecond),
-                                       std::memory_order_relaxed);
-        }
+    if (previousNs == 0 || finishedNs - previousNs > kIdleAfterNs) {
+        completions_.reset();
+        nextSampleNs_ = 0;
+        detectionsPerSecond_.store(0.0f, std::memory_order_relaxed);
+        detectionP95Ms_.store(0.0f, std::memory_order_relaxed);
+    }
+    // Count completed intervals over their elapsed time. Averaging instantaneous
+    // 1/dt values overstates throughput when results arrive unevenly.
+    completions_.record(finishedNs);
+    if (finishedNs >= nextSampleNs_) {
+        const auto sample = completions_.stats(finishedNs);
+        detectionsPerSecond_.store(sample.fps, std::memory_order_relaxed);
+        detectionP95Ms_.store(sample.p95Ms, std::memory_order_relaxed);
+        nextSampleNs_ = finishedNs + 200'000'000;
     }
     lastBatchNs_.store(finishedNs, std::memory_order_relaxed);
 
@@ -652,6 +667,15 @@ void DetectionPipeline::run() {
     float appliedConfidence = -1.0f;
     int inFlight = -1;
     int pending = -1;
+    DetectionClock cadence;
+    int64_t lastCaptureNs = 0;
+    auto launch = [&](int slot) {
+        cadence.started(steadyNowNs());
+        handToInference(slot);
+        inFlight = slot;
+        pending = -1;
+        splitFrames_.fetch_add(1, std::memory_order_relaxed);
+    };
     while (running_.load(std::memory_order_acquire)) {
         uint64_t observedGeneration;
         {
@@ -665,12 +689,7 @@ void DetectionPipeline::run() {
         if (inFlight >= 0 && takeInference(result)) {
             const int completed = inFlight;
             inFlight = -1;
-            if (pending >= 0) {
-                handToInference(pending);
-                inFlight = pending;
-                pending = -1;
-                splitFrames_.fetch_add(1, std::memory_order_relaxed);
-            }
+            if (pending >= 0 && steadyNowNs() >= cadence.dueNs()) launch(pending);
             const int64_t decodeStart = steadyNowNs();
             if (result.slot == completed && result.ok && detector_->decode(completed, batch)) {
                 const FrameTiming& timing = frameTimings_[completed];
@@ -687,8 +706,26 @@ void DetectionPipeline::run() {
         // Never wait only for a camera frame while a network answer may arrive. Both sources
         // signal stageDone_ below. A single pending slot is refreshed with the newest frame,
         // rather than queuing old pictures behind a slow inference.
+        // Only wait with NO inference in flight. Keep early frames in the mailbox
+        // (including the very last one) so a newer arrival can replace them cheaply.
+        // A slow model, slow source or a late wake never pays an extra frame period.
+        if (inFlight < 0 && steadyNowNs() < cadence.dueNs()) {
+            const auto deadline = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(cadence.dueNs()));
+            std::unique_lock<std::mutex> lock(stageMutex_);
+            stageDone_.wait_until(lock, deadline, [this] { return !running_.load(std::memory_order_acquire); });
+            continue;
+        }
         RoiFrame* frame = capture_.mailbox().tryTakeLatest();
+        if (frame == nullptr && inFlight < 0 && pending >= 0) {
+            launch(pending);
+            continue;
+        }
         if (frame != nullptr) {
+            if (frame->captureTimeNs == lastCaptureNs) {
+                capture_.mailbox().endRead();
+                continue;
+            }
+            lastCaptureNs = frame->captureTimeNs;
             const bool byColour = detectsByColour();
             if (byColour) {
                 if (appliedConfidence != kColourConfidence) {
@@ -707,6 +744,7 @@ void DetectionPipeline::run() {
 #endif
                 ;
             if (!split) {
+                cadence.started(steadyNowNs());
                 batch = DetectionBatch{};
 #ifdef AIMBUDDY_DEBUG_HOOKS
                 const bool detected = syntheticMode_.load(std::memory_order_acquire)
@@ -732,9 +770,7 @@ void DetectionPipeline::run() {
             capture_.mailbox().endRead();
             if (prepared) {
                 if (inFlight < 0) {
-                    handToInference(slot);
-                    inFlight = slot;
-                    splitFrames_.fetch_add(1, std::memory_order_relaxed);
+                    launch(slot);
                 } else {
                     pending = slot;
                 }
@@ -863,6 +899,7 @@ DetectionPipeline::Stats DetectionPipeline::stats() const {
     const int64_t lastNs = lastBatchNs_.load(std::memory_order_relaxed);
     const bool idle = lastNs > 0 && steadyNowNs() - lastNs > kIdleAfterNs;
     stats.detectionsPerSecond = idle ? 0.0f : detectionsPerSecond_.load(std::memory_order_relaxed);
+    stats.detectionP95Ms = idle ? 0.0f : detectionP95Ms_.load(std::memory_order_relaxed);
     stats.replacedFrames = capture_.mailbox().overwrittenCount();
     stats.backend = backend_.load(std::memory_order_relaxed);
     stats.backendNote = backendNote_.load(std::memory_order_relaxed);

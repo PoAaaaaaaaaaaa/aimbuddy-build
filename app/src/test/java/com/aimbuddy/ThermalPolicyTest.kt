@@ -43,22 +43,18 @@ class ThermalPolicyTest {
         p.update(50_001, 0, .5f, 36f)
         assertEquals(ThermalPolicy.Tier.NORMAL, p.update(80_001, 0, .5f, 36f))
     }
-    @Test fun captureGateKeepsJittered120AndCapsFasterSources() {
-        val steady = CaptureAdmission()
-        repeat(1200) { i ->
-            assertTrue(steady.accept(1_000_000_000L + i * CaptureAdmission.PERIOD_NS + (i % 3 - 1) * 80_000))
-        }
-        for (rate in listOf(165, 240)) {
-            val gate = CaptureAdmission()
-            val kept = (0 until rate * 10).count { gate.accept(1_000_000_000L + it * (1_000_000_000L / rate)) }
-            assertTrue("$rate Hz admitted $kept", kept in 1199..1201)
+    @Test fun continuousHeatDoesNotRelaxProtection() {
+        val policy = ThermalPolicy()
+        repeat(120) { second ->
+            assertEquals(ThermalPolicy.Tier.PROTECT, policy.update(second * 1000L, 3, null, null))
         }
     }
-    @Test fun slowOrRestartedCaptureRecoversWithoutReplayingOldFrames() {
-        val gate = CaptureAdmission()
-        repeat(100) { assertTrue(gate.accept(1_000_000_000L + it * 33_333_333L)) }
-        assertFalse(gate.accept(1_000_000_000L))
-        assertTrue(gate.accept(10_000_000_000L))
-        assertFalse(gate.accept(10_000_000_000L))
+    @Test fun aHotReadingRestartsTheRecoveryWindow() {
+        val p = ThermalPolicy()
+        p.update(0, 3, null, null)
+        p.update(1, 0, null, null)
+        p.update(29_000, 3, null, null)
+        assertEquals(ThermalPolicy.Tier.PROTECT, p.update(30_010, 0, null, null))
+        assertEquals(ThermalPolicy.Tier.HOT, p.update(60_010, 0, null, null))
     }
 }

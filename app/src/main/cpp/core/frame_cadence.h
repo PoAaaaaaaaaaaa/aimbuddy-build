@@ -32,6 +32,20 @@ private:
     int64_t next_ = 0;
 };
 
+// Only the detection worker owns this clock. Never reject an early capture:
+// keep the newest one until the next start. Overruns can start immediately,
+// but after a missed period we don't replay expired inference slots.
+class DetectionClock {
+public:
+    int64_t dueNs() const { return next_; }
+    void started(int64_t nowNs) {
+        if (!next_ || nowNs - next_ >= kSustainedFrameNs) next_ = nowNs;
+        next_ += kSustainedFrameNs;
+    }
+private:
+    int64_t next_ = 0;
+};
+
 // Sample a faster source on a fixed time grid. Resetting the deadline to now+period
 // after every frame halves a nominal 120 Hz stream as soon as one frame is slightly early.
 class FrameAdmission {

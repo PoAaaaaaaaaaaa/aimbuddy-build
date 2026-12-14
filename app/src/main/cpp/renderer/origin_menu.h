@@ -35,6 +35,7 @@ struct Runtime {
     float thermalHeadroom = -1.0f;
     float displayHz = 0.0f;
     float detectionFps = 0.0f;
+    float detectionP95Ms = 0.0f;
     float frameAgeMs = 0.0f;
     float inferenceMs = 0.0f;
     float captureWaitMs = 0.0f;
